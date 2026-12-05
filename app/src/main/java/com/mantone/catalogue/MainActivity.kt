@@ -157,10 +157,12 @@ object Updater {
                 val total = c.contentLength.toLong()
                 c.inputStream.use { inp ->
                     f.outputStream().use { out ->
-                        val buf = ByteArray(16384); var done = 0L; var n = 0
-                        while (inp.read(buf).also { n = it } > 0) {
+                        val buf = ByteArray(16384); var done = 0L
+                        var n = inp.read(buf)
+                        while (n > 0) {
                             out.write(buf, 0, n); done += n
                             if (total > 0) { val pct = (done * 100 / total).toInt(); h.post { progress = pct } }
+                            n = inp.read(buf)
                         }
                     }
                 }
@@ -313,7 +315,7 @@ fun purgeJob(id: String, who: String) { db.collection("deletedJobs").document(id
 fun optsOf(j: M) = listOfNotNull(if (j.b("lam")) "Lamination" else null, if (j.b("foil")) "Foil" else null, if (j.b("spot")) "Spot UV" else null,
     if (j.s("coating") != "None" && j.s("coating").isNotEmpty()) j.s("coating") else null).joinToString(" • ")
 // Photos Qty is optional: 0 means "no photos needed" and is simply not shown
-fun photosTxt(j: M) = if (j.n("photos") > 0) "${photosTxt(j)}" else ""
+fun photosTxt(j: M): String = if (j.n("photos") > 0) " | Photos " + j.n("photos") else ""
 fun urgent(j: M) = j.s("priority") == "Urgent"
 fun setPriority(id: String, p: String, who: String) { db.collection("jobs").document(id).update("priority", p).track(); logEvent("Changed priority", who, id, detail = "→ $p") }
 fun jstat(j: M) = if (j.b("cancelled")) "CANCELLED" else if (j.b("hold")) "ON HOLD" else j.s("status")
@@ -457,12 +459,12 @@ class MainActivity : ComponentActivity() {
                         val h = Handler(Looper.getMainLooper())
                         h.postDelayed({ if (!finished) { finished = true; busy = false; err = "Connection timed out. Check your internet and try again." } }, 12000)
                         auth.signInWithEmailAndPassword(emailFor(normPhone(n)), p)
-                            .addOnSuccessListener { r ->
-                                if (finished) return@addOnSuccessListener
+                            .addOnSuccessListener signedIn@{ r ->
+                                if (finished) return@signedIn
                                 val id = r.user?.uid ?: ""
                                 db.collection("users").document(id).get(Source.SERVER)
-                                    .addOnSuccessListener { d ->
-                                        if (finished) return@addOnSuccessListener
+                                    .addOnSuccessListener gotUser@{ d ->
+                                        if (finished) return@gotUser
                                         finished = true; h.removeCallbacksAndMessages(null)
                                         if (!d.exists()) { busy = false; auth.signOut(); err = "This account has been disabled. Contact your admin." }
                                         else {
