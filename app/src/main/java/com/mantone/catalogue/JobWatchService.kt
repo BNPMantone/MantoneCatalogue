@@ -103,7 +103,7 @@ class JobWatchService : Service() {
             else steps.forEach { (j, i, st) ->
                 val next = stepsOf(j).getOrNull(i + 1)?.s("proc")
                 notifyUser(this, ("M" + j.s("id") + i).hashCode(), (if (urgent(j)) "🔥 " else "") + "${st.s("proc")} Completed — #${j.s("id")} ${j.s("jobName")}",
-                    "Client: ${j.s("client")}\nDesign ${j.s("design")} | Qty ${j.n("qty")} | Photos ${j.n("photos")}" + optsOf(j).let { if (it.isNotEmpty()) "\n$it" else "" } +
+                    "Client: ${j.s("client")}\nDesign ${j.s("design")} | Qty ${j.n("qty")}${photosTxt(j)}" + optsOf(j).let { if (it.isNotEmpty()) "\n$it" else "" } +
                         "\nCompleted by ${st.s("by")} • ${ts(st.n("done"))}\n" + (if (next != null) "Next: $next" else "Job delivered ✅"))
             }
             steps.forEach { done.add("M:${it.first.s("id")}:${it.second}") }

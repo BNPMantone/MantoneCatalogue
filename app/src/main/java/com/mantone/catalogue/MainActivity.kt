@@ -196,6 +196,8 @@ fun changePassword(cur: String, new: String, cb: (String?) -> Unit) {
         .addOnFailureListener { cb("Current password is incorrect") }
 }
 @Composable fun swColors() = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Blue, checkedBorderColor = Blue, uncheckedThumbColor = Color(0xFFB0B8C4), uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant, uncheckedBorderColor = MaterialTheme.colorScheme.outline)
+// solid, bright red with white text in BOTH light and dark mode (the theme's own "error" colour turns pale pink in dark mode)
+@Composable fun redBtn() = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F), contentColor = Color.White, disabledContainerColor = Grey, disabledContentColor = Color.White)
 @Composable fun blueBtn() = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.White, disabledContainerColor = Grey, disabledContentColor = Color.White)
 @Composable fun orangeBtn() = ButtonDefaults.buttonColors(containerColor = Orange, contentColor = Color.White, disabledContainerColor = Grey, disabledContentColor = Color.White)
 @Composable fun DonePopup(text: String?, onClose: () -> Unit) {
@@ -247,7 +249,7 @@ fun notifyUser(ctx: Context, id: Int, title: String, text: String) {
     nm.createNotificationChannel(android.app.NotificationChannel("jobs", "Job alerts", NotificationManager.IMPORTANCE_HIGH))
     val pi = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
     nm.notify(id, Notification.Builder(ctx, "jobs").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(text.lineSequence().first()).setStyle(Notification.BigTextStyle().bigText(text))
-        .setContentIntent(pi).setAutoCancel(true).build())
+        .setContentIntent(pi).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
 }
 
 val WORKER_ROLES = listOf("Printing", "Cutting", "Delivery", "Lamination", "Foil", "Spot UV", "Binding", "Packing")
@@ -310,6 +312,8 @@ fun restoreJob(id: String, who: String) {
 fun purgeJob(id: String, who: String) { db.collection("deletedJobs").document(id).delete().track(); logEvent("Deleted permanently", who, id) }
 fun optsOf(j: M) = listOfNotNull(if (j.b("lam")) "Lamination" else null, if (j.b("foil")) "Foil" else null, if (j.b("spot")) "Spot UV" else null,
     if (j.s("coating") != "None" && j.s("coating").isNotEmpty()) j.s("coating") else null).joinToString(" • ")
+// Photos Qty is optional: 0 means "no photos needed" and is simply not shown
+fun photosTxt(j: M) = if (j.n("photos") > 0) "${photosTxt(j)}" else ""
 fun urgent(j: M) = j.s("priority") == "Urgent"
 fun setPriority(id: String, p: String, who: String) { db.collection("jobs").document(id).update("priority", p).track(); logEvent("Changed priority", who, id, detail = "→ $p") }
 fun jstat(j: M) = if (j.b("cancelled")) "CANCELLED" else if (j.b("hold")) "ON HOLD" else j.s("status")
@@ -464,9 +468,12 @@ class MainActivity : ComponentActivity() {
                                         else {
                                             // ONE session per account: writing a new sessionId signs this user out of every other device
                                             val sid = UUID.randomUUID().toString()
-                                            db.collection("users").document(id).update(mapOf("sessionId" to sid, "sessionAt" to now(), "device" to Build.MODEL))
-                                                .addOnSuccessListener { busy = false; onOk(d.getString("name") ?: n.trim(), rolesOf(d.data ?: mapOf()).joinToString(","), id, sid) }
-                                                .addOnFailureListener { busy = false; auth.signOut(); err = "Could not start your session. Try again." }
+                                            r.user!!.getIdToken(false).addOnSuccessListener { tr ->
+                                                // minAuth = the time THIS sign-in happened. The server rejects every older sign-in of this account.
+                                                db.collection("users").document(id).update(mapOf("sessionId" to sid, "sessionAt" to now(), "device" to Build.MODEL, "minAuth" to tr.authTimestamp))
+                                                    .addOnSuccessListener { busy = false; onOk(d.getString("name") ?: n.trim(), rolesOf(d.data ?: mapOf()).joinToString(","), id, sid) }
+                                                    .addOnFailureListener { busy = false; auth.signOut(); err = "Could not start your session. Try again." }
+                                            }.addOnFailureListener { busy = false; auth.signOut(); err = "Could not start your session. Try again." }
                                         }
                                     }.addOnFailureListener {
                                         if (finished) return@addOnFailureListener
@@ -501,10 +508,22 @@ class MainActivity : ComponentActivity() {
     var uid by remember { mutableStateOf(sp.getString("u", "") ?: "") }
     var page by remember { mutableStateOf("home") }
     val ctx = LocalContext.current
-    fun logout(msg: String? = null) {
-        sp.edit().clear().apply(); role = ""; name = ""; uid = ""; page = "home"; auth.signOut()
-        ctx.stopService(Intent(ctx, JobWatchService::class.java)); ctx.getSystemService(NotificationManager::class.java).cancel(77)
-        if (msg != null) Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+    fun logout(msg: String? = null, server: Boolean = false) {
+        val me = uid; var finished = false
+        fun finish() {
+            if (finished) return
+            finished = true
+            sp.edit().clear().apply(); role = ""; name = ""; uid = ""; page = "home"; auth.signOut()
+            ctx.stopService(Intent(ctx, JobWatchService::class.java)); ctx.getSystemService(NotificationManager::class.java).cancel(77)
+            if (msg != null) Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+        }
+        val u = auth.currentUser
+        if (server && u != null && me.isNotEmpty()) {
+            // Server-side logout: raise minAuth above this sign-in, so every token this phone (or a copy of it) holds is refused by Firestore from now on
+            u.getIdToken(false).addOnSuccessListener { tr -> db.collection("users").document(me).update("minAuth", tr.authTimestamp + 1).addOnCompleteListener { finish() } }
+                .addOnFailureListener { finish() }
+            Handler(Looper.getMainLooper()).postDelayed({ finish() }, 4000)   // offline: still log out on this phone, never hang
+        } else finish()
     }
     LaunchedEffect(uid, notifAsked) {
         if (uid.isEmpty()) { if (role.isNotEmpty()) logout() }   // old session without an account id: sign in again
@@ -527,7 +546,7 @@ class MainActivity : ComponentActivity() {
     DisposableEffect(uid) {
         if (uid.isEmpty()) return@DisposableEffect onDispose { }
         val r = db.collection("users").document(uid).addSnapshotListener(MetadataChanges.INCLUDE) { s, e ->
-            if (e != null && e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) { logout("Your account was removed. You have been logged out."); return@addSnapshotListener }
+            if (e != null && e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) { logout("You were signed out. This account was used on another device or was removed."); return@addSnapshotListener }
             if (s == null) return@addSnapshotListener
             if (s.exists()) {
                 val ds = s.getString("sessionId"); val mine = sp.getString("sid", "") ?: ""
@@ -564,7 +583,7 @@ class MainActivity : ComponentActivity() {
                     NavigationDrawerItem(label = { Text("ℹ️  About") }, selected = pg == "about", modifier = Modifier.padding(horizontal = 12.dp), onClick = { page = "about"; scope.launch { drawer.close() } })
                     Spacer(Modifier.weight(1f))
                     NavigationDrawerItem(label = { Text("🚪  Logout") }, selected = false, modifier = Modifier.padding(12.dp),
-                        onClick = { scope.launch { drawer.close() }; logout() })
+                        onClick = { scope.launch { drawer.close() }; logout(server = true) })
                 }
             }
         }) {
@@ -664,12 +683,12 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
     val canDel = "Admin" in roles
     if (confirmCancel) AlertDialog(onDismissRequest = { confirmCancel = false }, title = { Text("Cancel job #${j.s("id")}?") },
         text = { Text("Workers will no longer see this job. This cannot be undone.") },
-        confirmButton = { Button({ confirmCancel = false; cancelJob(j.s("_id"), who) }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("CANCEL JOB") } },
+        confirmButton = { Button({ confirmCancel = false; cancelJob(j.s("_id"), who) }, colors = redBtn()) { Text("CANCEL JOB") } },
         dismissButton = { TextButton({ confirmCancel = false }) { Text("Keep job") } })
     if (prioDlg) PickDialog("Job Priority", listOf("Urgent", "Normal"), 1, { setPriority(j.s("_id"), it, who); prioDlg = false }) { prioDlg = false }
     if (confirmDel) AlertDialog(onDismissRequest = { confirmDel = false }, title = { Text("Delete job #${j.s("id")}?") },
         text = { Text("The job disappears for everyone, including workers who are on it. It moves to Deleted Jobs, where you can restore it with all its progress or delete it permanently.") },
-        confirmButton = { Button({ confirmDel = false; deleteJob(j.s("_id"), who) }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("DELETE") } },
+        confirmButton = { Button({ confirmDel = false; deleteJob(j.s("_id"), who) }, colors = redBtn()) { Text("DELETE") } },
         dismissButton = { TextButton({ confirmDel = false }) { Text("Cancel") } })
     val opts = listOfNotNull(if (j.b("lam")) "Lamination" else null, if (j.b("foil")) "Foil" else null, if (j.b("spot")) "Spot UV" else null,
         if (j.s("coating") != "None" && j.s("coating").isNotEmpty()) j.s("coating") else null).ifEmpty { listOf("No finishing") }.joinToString(" • ")
@@ -680,7 +699,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                 Text((if (urgent(j)) "🔥 " else "") + "#${j.s("id")}  •  ${j.s("client")}", style = MaterialTheme.typography.titleMedium)
                 Text(j.s("jobName"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (open) {
-                    Text("Design ${j.s("design")} | Qty ${j.n("qty")} | Photos ${j.n("photos")}\n$opts", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Design ${j.s("design")} | Qty ${j.n("qty")}${photosTxt(j)}\n$opts", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(jstat(j) + if (jstat(j) !in listOf("DELIVERED", "CANCELLED")) " — now at ${curProc(j)}" else "", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleSmall)
                     if (j.b("hold") && !j.b("cancelled")) Text("On hold by ${j.s("holdBy").ifEmpty { "—" }} • ${ts(j.n("holdAt"))}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Priority: ${j.s("priority").ifEmpty { "Normal" }}", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -707,7 +726,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                             colors = ButtonDefaults.buttonColors(containerColor = Yellow, contentColor = Color.Black)) { Text(if (j.b("hold")) "▶ RESUME JOB" else "⏸ PUT ON HOLD") }
                         OutlinedButton({ confirmCancel = true }, Modifier.fillMaxWidth().padding(top = 8.dp), shape = RoundedCornerShape(12.dp)) { Text("CANCEL JOB") }
                     }
-                    if (canDel) Button({ confirmDel = true }, Modifier.fillMaxWidth().padding(top = 12.dp), shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("DELETE JOB") }
+                    if (canDel) Button({ confirmDel = true }, Modifier.fillMaxWidth().padding(top = 12.dp), shape = RoundedCornerShape(12.dp), colors = redBtn()) { Text("DELETE JOB") }
                 }
             }
         }
@@ -772,7 +791,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
     val rich = buildAnnotatedString {
         if (hold) append("ON HOLD by ${j.s("holdBy").ifEmpty { "—" }} • ${ts(j.n("holdAt"))}\n")
         append("Your Job: "); withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(curProc(j)) }
-        append("\n${j.s("client")}\nDesign ${j.s("design")} | Qty ${j.n("qty")} | Photos ${j.n("photos")}")
+        append("\n${j.s("client")}\nDesign ${j.s("design")} | Qty ${j.n("qty")}${photosTxt(j)}")
         if (opts.isNotEmpty()) append("\n$opts")
         append("\nReceived: ${ts(st.n("at"))}")
     }
@@ -811,7 +830,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
             LimitedField(name, "Job Name (e.g. Books Vol 24)") { name = it }
             OutlinedTextField(qty, { qty = it.filter { c -> c.isDigit() }.take(9) }, label = { Text("Catalogue Qty") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(photos, { photos = it.filter { c -> c.isDigit() }.take(9) }, label = { Text("Photos Qty") }, singleLine = true,
+            OutlinedTextField(photos, { photos = it.filter { c -> c.isDigit() }.take(9) }, label = { Text("Photos Qty (optional)") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
             Box(Modifier.padding(top = 8.dp)) {
                 OutlinedButton({ dMenu = true }, Modifier.fillMaxWidth().height(56.dp)) { Text(if (design == null) "Select Design (1–24)" else "Design: $design") }
@@ -837,7 +856,6 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                     client.isBlank() -> { ok = false; msg = "Enter the client name" }
                     name.isBlank() -> { ok = false; msg = "Enter the job name" }
                     q <= 0 -> { ok = false; msg = "Enter a quantity greater than 0" }
-                    (photos.toLongOrNull() ?: 0L) <= 0 -> { ok = false; msg = "Photos quantity must be greater than 0" }
                     d == null -> { ok = false; msg = "Select a design" }
                     else -> {
                         busy = true; msg = ""
@@ -888,7 +906,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
     var confirm by remember { mutableStateOf(false) }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Delete ${u.s("name")}?") },
         text = { Text("They are logged out immediately and can no longer sign in. To reuse this phone number later, also delete the account in Firebase console > Authentication.") },
-        confirmButton = { Button({ confirm = false; db.collection("users").document(u.s("_id")).delete(); logEvent("Deleted user", who, target = u.s("name")) }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("DELETE") } },
+        confirmButton = { Button({ confirm = false; db.collection("users").document(u.s("_id")).delete(); logEvent("Deleted user", who, target = u.s("name")) }, colors = redBtn()) { Text("DELETE") } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
     Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { open = !open }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(2.dp)) {
         Column(Modifier.padding(12.dp)) {
@@ -1015,7 +1033,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                 if (isAdm) { LimitedField(client, "Client Name") { client = it }; Spacer(Modifier.height(8.dp)); LimitedField(name, "Job Name") { name = it }; Spacer(Modifier.height(8.dp)) }
                 OutlinedTextField(qty, { qty = it.filter { c -> c.isDigit() }.take(9) }, label = { Text("Catalogue Qty") }, singleLine = true, keyboardOptions = kb, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(photos, { photos = it.filter { c -> c.isDigit() }.take(9) }, label = { Text("Photos Qty") }, singleLine = true, keyboardOptions = kb, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(photos, { photos = it.filter { c -> c.isDigit() }.take(9) }, label = { Text("Photos Qty (optional)") }, singleLine = true, keyboardOptions = kb, modifier = Modifier.fillMaxWidth())
                 if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error)
             }
         },
@@ -1023,7 +1041,6 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
             val q = qty.toLongOrNull() ?: 0L; val p = photos.toLongOrNull() ?: 0L
             if (isAdm && (client.isBlank() || name.isBlank())) err = "Client and Job Name can't be empty"
             else if (q <= 0) err = "Catalogue Qty must be greater than 0"
-            else if (p <= 0) err = "Photos Qty must be greater than 0"
             else { editJob(j, if (isAdm) name.trim() else j.s("jobName"), if (isAdm) client.trim() else j.s("client"), q, p, who); onClose() }
         }) { Text("SAVE") } },
         dismissButton = { TextButton(onClose) { Text("Cancel") } })
@@ -1035,7 +1052,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
     var purge by remember { mutableStateOf<M?>(null) }
     purge?.let { j ->
         AlertDialog(onDismissRequest = { purge = null }, title = { Text("Delete job #${j.s("id")} permanently?") }, text = { Text("This cannot be undone.") },
-            confirmButton = { Button({ purgeJob(j.s("_id"), who); purge = null }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("DELETE FOREVER") } },
+            confirmButton = { Button({ purgeJob(j.s("_id"), who); purge = null }, colors = redBtn()) { Text("DELETE FOREVER") } },
             dismissButton = { TextButton({ purge = null }) { Text("Cancel") } })
     }
     if (del.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No deleted jobs", style = MaterialTheme.typography.titleMedium, color = Color.Gray) }
@@ -1188,7 +1205,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
             Column(Modifier.padding(12.dp).weight(1f)) {
                 Text((if (urgent(j)) "🔥 " else "") + "#${j.s("id")}  •  ${j.s("client")}", style = MaterialTheme.typography.titleMedium)
                 Text(j.s("jobName"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Design ${j.s("design")} | Qty ${j.n("qty")} | Photos ${j.n("photos")}" + (if (opts.isNotEmpty()) "\n$opts" else ""), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Design ${j.s("design")} | Qty ${j.n("qty")}${photosTxt(j)}" + (if (opts.isNotEmpty()) "\n$opts" else ""), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(if (last != null) "${last.value.s("proc")} Completed" else "Not started yet", Modifier.padding(top = 10.dp), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                 if (j.b("hold")) Text("⏸ ON HOLD by ${j.s("holdBy").ifEmpty { "—" }} • ${ts(j.n("holdAt"))}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (done.isNotEmpty()) Text((if (open) "▾ " else "▸ ") + "Completed steps (${done.size}) — tap to ${if (open) "hide" else "see details"}",
