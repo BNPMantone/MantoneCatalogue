@@ -19,7 +19,7 @@ android {
         minSdk = 28   // Android 9
         targetSdk = 34
         versionCode = 10
-        versionName = "1.1.8"
+        versionName = "1.1.4"
         buildConfigField("String", "UPDATE_URL", "\"https://github.com/$repo/releases/latest/download/version.json\"")
     }
     signingConfigs {
