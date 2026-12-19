@@ -65,6 +65,7 @@ import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.res.painterResource
 import androidx.core.content.FileProvider
@@ -330,6 +331,8 @@ fun optsOf(j: M) = listOfNotNull(if (j.b("lam")) "Lamination" else null, if (j.b
     if (j.s("coating") != "None" && j.s("coating").isNotEmpty()) j.s("coating") else null).joinToString(" • ")
 // Photos Qty is optional: 0 means "no photos needed" and is simply not shown
 fun photosTxt(j: M): String = if (j.n("photos") > 0) " | Photos " + j.n("photos") else ""
+// list order: active work first, finished work last
+fun statusRank(j: M) = when (jstat(j)) { "IN PRODUCTION" -> 0; "ON HOLD" -> 1; "READY TO DISPATCH" -> 2; "DELIVERED" -> 3; else -> 4 }
 fun urgent(j: M) = j.s("priority") == "Urgent"
 fun setPriority(id: String, p: String, who: String) { db.collection("jobs").document(id).update("priority", p).track(); logEvent("Changed priority", who, id, detail = "→ $p") }
 fun jstat(j: M) = if (j.b("cancelled")) "CANCELLED" else if (j.b("hold")) "ON HOLD" else j.s("status")
@@ -421,7 +424,7 @@ class MainActivity : ComponentActivity() {
         appCtx = applicationContext
         val sp = getSharedPreferences("s", MODE_PRIVATE)
         if (savedInstanceState == null) { freshLaunch = true; notifAsked = false }
-        darkMode = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("dark", false)
+        darkMode = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("dark", true)
         setContent { MaterialTheme(colorScheme = if (darkMode) darkScheme() else lightScheme(), typography = AppTypography, shapes = AppShapes) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Box(Modifier.fillMaxSize()) { Box(Modifier.fillMaxSize().then(if (syncState != "ok") Modifier.blur(16.dp) else Modifier)) { App(sp) }; NotifBanner(); SyncOverlay(); UpdateGate() } } } }
     }
 }
@@ -671,11 +674,15 @@ class MainActivity : ComponentActivity() {
 
 // Every step this user completed: job, client, when they received it, when they finished it
 @Composable fun History(jobs: List<M>, who: String) {
-    val rows = jobs.flatMap { j -> stepsOf(j).filter { it.n("done") > 0 && it.s("by") == who }.map { j to it } }.sortedByDescending { it.second.n("done") }
-    if (rows.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    var q by remember { mutableStateOf("") }
+    val every = jobs.flatMap { j -> stepsOf(j).filter { it.n("done") > 0 && it.s("by") == who }.map { j to it } }.sortedByDescending { it.second.n("done") }
+    val rows = if (q.isBlank()) every else every.filter { listOf(it.first).search(q, JobFilter()).isNotEmpty() }
+    if (every.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text("No completed jobs yet", style = MaterialTheme.typography.titleMedium, color = Color.Gray, textAlign = TextAlign.Center)
     } else LazyColumn {
-        item { Text("Completed by you: ${rows.size}", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium) }
+        item { Text("Completed by you: ${every.size}", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium) }
+        item { SearchBar(q, { q = it }, JobFilter(), { }, rows.size, every.size, showFilter = false) }
+        if (rows.isEmpty()) item { NoMatch() }
         items(rows) { (j, s) ->
             Item("#${j.s("id")} ${j.s("jobName")}", "Client: ${j.s("client")}\nStep: ${s.s("proc")}\nReceived: ${ts(s.n("at"))}\nCompleted: ${ts(s.n("done"))}\nTime taken: ${dur((s.n("done") - s.n("at")) / 60000)}", Green)
         }
@@ -757,7 +764,8 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
     var sel by remember { mutableStateOf("Home") }
     val tab = if (tabs.any { it.second == sel }) sel else "Home"
     var filter by remember { mutableStateOf<String?>(null) }
-    val sorted = jobs.sortedByDescending { it.n("createdAt") }
+    var q by remember { mutableStateOf("") }; var fl by remember { mutableStateOf(JobFilter()) }
+    val sorted = jobs.sortedWith(compareBy<M> { statusRank(it) }.thenByDescending { it.n("createdAt") })
     val by = { s: String -> sorted.filter { jstat(it) == s } }
     val empty = @Composable { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No Jobs Available", style = MaterialTheme.typography.titleMedium, color = Color.Gray, textAlign = TextAlign.Center) } }
     BackHandler(filter != null) { filter = null }
@@ -774,22 +782,32 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                     }
                 } else {
                     val f = filter ?: ""
-                    val list = if (f == "All jobs") sorted else by(f)
+                    val base = if (f == "All jobs") sorted else by(f)
+                    val list = base.search(q, fl)
                     LazyColumn {
-                        item { Text("${f.lowercase().replaceFirstChar { it.uppercase() }} • ${list.size}", Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.titleMedium) }
-                        if (list.isEmpty()) item { Box(Modifier.fillMaxWidth().padding(top = 80.dp), contentAlignment = Alignment.Center) {
+                        item { Text("${f.lowercase().replaceFirstChar { it.uppercase() }} • ${base.size}", Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium) }
+                        if (base.isNotEmpty()) item { SearchBar(q, { q = it }, fl, { fl = it }, list.size, base.size, showStep = true) }
+                        if (base.isEmpty()) item { Box(Modifier.fillMaxWidth().padding(top = 80.dp), contentAlignment = Alignment.Center) {
                             Text("No Jobs Available", style = MaterialTheme.typography.titleMedium, color = Color.Gray, textAlign = TextAlign.Center) } }
+                        else if (list.isEmpty()) item { NoMatch() }
                         items(list) { AdminJob(it, roles, who) }
                     }
                 }
-                "Jobs" -> if (sorted.isEmpty()) empty() else LazyColumn { items(sorted) { AdminJob(it, roles, who) } }
+                "Jobs" -> if (sorted.isEmpty()) empty() else {
+                    val shown = sorted.search(q, fl)
+                    LazyColumn {
+                        item { SearchBar(q, { q = it }, fl, { fl = it }, shown.size, sorted.size, showStatus = true, showStep = true) }
+                        if (shown.isEmpty()) item { NoMatch() }
+                        items(shown) { AdminJob(it, roles, who) }
+                    }
+                }
                 "My Tasks" -> Worker(roles, jobs, who)
                 "Movement" -> MovementBoard(jobs)
                 "New" -> NewJob(who)
                 else -> Users(who)
             }
         }
-        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) { tabs.forEach { (e, l) -> NavigationBarItem(tab == l, { sel = l; filter = null }, { Ic(e) }, label = { Text(l) }) } }
+        BottomBar(tabs, tab) { l -> sel = l; filter = null; q = ""; fl = JobFilter() }
     }
 }
 
@@ -819,11 +837,15 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
 
 // Worker: sees ONLY jobs whose current step belongs to their role. Sections appear only when they have jobs.
 @Composable fun Worker(roles: List<String>, jobs: List<M>, who: String) {
-    val list = jobs.filter { mine(roles, it) }.sortedBy { stepsOf(it).getOrNull(it.n("cur").toInt())?.n("at") ?: 0L }
+    var q by remember { mutableStateOf("") }; var fl by remember { mutableStateOf(JobFilter()) }
+    val all = jobs.filter { mine(roles, it) }.sortedBy { stepsOf(it).getOrNull(it.n("cur").toInt())?.n("at") ?: 0L }
+    val list = all.search(q, fl)
     val urg = list.filter { !it.b("hold") && urgent(it) }; val active = list.filter { !it.b("hold") && !urgent(it) }; val held = list.filter { it.b("hold") }
-    if (list.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    if (all.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text("No Jobs Available For You", style = MaterialTheme.typography.titleMedium, color = Color.Gray, textAlign = TextAlign.Center)
     } else LazyColumn {
+        item { SearchBar(q, { q = it }, fl, { fl = it }, list.size, all.size) }
+        if (list.isEmpty()) item { NoMatch() }
         if (urg.isNotEmpty()) { item { Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Ic(R.drawable.ic_flame, Orange, 20.dp); Spacer(Modifier.width(6.dp)); Text("Urgent Jobs • ${urg.size}", style = MaterialTheme.typography.titleMedium) } }; items(urg) { WorkCard(it, who) } }
         if (active.isNotEmpty()) { item { Text("Active Jobs • ${active.size}", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium) }; items(active) { WorkCard(it, who) } }
         if (held.isNotEmpty()) { item { Text("On Hold • ${held.size}", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium) }; items(held) { WorkCard(it, who) } }
@@ -1244,12 +1266,16 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
 }
 
 @Composable fun MovementBoard(jobs: List<M>) {
-    val list = jobs.filter { !it.b("cancelled") && it.s("status") != "DELIVERED" }
-        .sortedByDescending { j -> maxOf(stepsOf(j).maxOfOrNull { it.n("done") } ?: 0L, j.n("createdAt")) }
-    if (list.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    var q by remember { mutableStateOf("") }; var fl by remember { mutableStateOf(JobFilter()) }
+    val all = jobs.filter { !it.b("cancelled") && it.s("status") != "DELIVERED" }
+        .sortedWith(compareBy<M> { statusRank(it) }.thenByDescending { j -> maxOf(stepsOf(j).maxOfOrNull { it.n("done") } ?: 0L, j.n("createdAt")) })
+    val list = all.search(q, fl)
+    if (all.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text("No Jobs In Progress", style = MaterialTheme.typography.titleMedium, color = Color.Gray, textAlign = TextAlign.Center)
     } else LazyColumn {
-        item { Text("Jobs in progress • ${list.size}", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium) }
+        item { Text("Jobs in progress • ${all.size}", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium) }
+        item { SearchBar(q, { q = it }, fl, { fl = it }, list.size, all.size, showStep = true) }
+        if (list.isEmpty()) item { NoMatch() }
         items(list) { MoveCard(it) }
     }
 }
@@ -1263,5 +1289,92 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
             Tab(tab == 1, { tab = 1 }, icon = { Ic(R.drawable.ic_wrench, size = 20.dp) }, text = { Text("My Tasks") })
         }
         Box(Modifier.weight(1f)) { if (tab == 0) MovementBoard(jobs) else Worker(roles, jobs, who) }
+    }
+}
+
+// ---------- search + filter for job lists ----------
+data class JobFilter(val status: String = "All", val priority: String = "All", val step: String = "All", val sort: String = "Default") {
+    fun active(showStatus: Boolean, showStep: Boolean) = (showStatus && status != "All") || priority != "All" || (showStep && step != "All") || sort != "Default"
+}
+fun List<M>.search(q: String, f: JobFilter): List<M> {
+    val k = q.trim().lowercase().removePrefix("#")
+    val l = filter { j ->
+        (k.isEmpty() || j.s("id").contains(k) || j.s("jobName").lowercase().contains(k) || j.s("client").lowercase().contains(k)) &&
+            (f.status == "All" || jstat(j) == f.status) && (f.priority == "All" || j.s("priority").ifEmpty { "Normal" } == f.priority) && (f.step == "All" || curProc(j) == f.step)
+    }
+    return when (f.sort) {
+        "Newest" -> l.sortedByDescending { it.n("createdAt") }
+        "Oldest" -> l.sortedBy { it.n("createdAt") }
+        "Urgent first" -> l.sortedWith(compareByDescending<M> { urgent(it) }.thenByDescending { it.n("createdAt") })
+        "Client A–Z" -> l.sortedBy { it.s("client").lowercase() }
+        else -> l   // Default = keep the screen's own order
+    }
+}
+@Composable fun NoMatch() = Box(Modifier.fillMaxWidth().padding(top = 60.dp), contentAlignment = Alignment.Center) {
+    Text("No jobs match your search", style = MaterialTheme.typography.titleMedium, color = Color.Gray, textAlign = TextAlign.Center)
+}
+@Composable fun FilterChips(title: String, opts: List<String>, cur: String, pick: (String) -> Unit, label: (String) -> String = { it }) {
+    Text(title, Modifier.padding(top = 14.dp, bottom = 4.dp), style = MaterialTheme.typography.titleSmall)
+    Row(Modifier.horizontalScroll(rememberScrollState())) { opts.forEach { o -> FilterChip(cur == o, { pick(o) }, { Text(label(o)) }, Modifier.padding(end = 6.dp)) } }
+}
+@Composable fun FilterDialog(f: JobFilter, showStatus: Boolean, showStep: Boolean, onApply: (JobFilter) -> Unit, onClose: () -> Unit) {
+    var d by remember { mutableStateOf(f) }
+    AlertDialog(onDismissRequest = onClose, title = { Text("Filter jobs") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (showStatus) FilterChips("Status", listOf("All", "IN PRODUCTION", "READY TO DISPATCH", "DELIVERED", "ON HOLD", "CANCELLED"), d.status, { d = d.copy(status = it) }) { if (it == "All") it else it.lowercase().replaceFirstChar { c -> c.uppercase() } }
+                FilterChips("Priority", listOf("All", "Urgent", "Normal"), d.priority, { d = d.copy(priority = it) })
+                if (showStep) FilterChips("Current step", listOf("All", "Printing", "Cutting", "Coating", "Lamination", "Foil", "Spot UV", "Binding", "Packing", "Delivery"), d.step, { d = d.copy(step = it) })
+                FilterChips("Sort by", listOf("Default", "Newest", "Oldest", "Urgent first", "Client A–Z"), d.sort, { d = d.copy(sort = it) })
+            }
+        },
+        confirmButton = { Button({ onApply(d) }, colors = blueBtn()) { Text("APPLY", color = Color.White, fontWeight = FontWeight.Bold) } },
+        dismissButton = { TextButton({ onApply(JobFilter()) }) { Text("Reset") } })
+}
+@Composable fun SearchBar(q: String, onQ: (String) -> Unit, f: JobFilter, onF: (JobFilter) -> Unit, shown: Int, total: Int, showStatus: Boolean = false, showStep: Boolean = false, showFilter: Boolean = true) {
+    var dlg by remember { mutableStateOf(false) }
+    if (dlg) FilterDialog(f, showStatus, showStep, { onF(it); dlg = false }) { dlg = false }
+    val on = showFilter && f.active(showStatus, showStep)
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(q, onQ, Modifier.weight(1f), singleLine = true, placeholder = { Text("Search job ID, name or client") },
+                leadingIcon = { Ic(R.drawable.ic_search, MaterialTheme.colorScheme.onSurfaceVariant, 20.dp) },
+                trailingIcon = { if (q.isNotEmpty()) IconButton({ onQ("") }) { Ic(R.drawable.ic_x, size = 18.dp) } })
+            if (showFilter) {
+                Spacer(Modifier.width(8.dp))
+                Box {
+                    FilledTonalIconButton({ dlg = true }, Modifier.size(56.dp)) { Ic(R.drawable.ic_sliders_horizontal) }
+                    if (on) Box(Modifier.size(12.dp).clip(CircleShape).background(Orange).align(Alignment.TopEnd))
+                }
+            }
+        }
+        if (q.isNotBlank() || on) Text("Showing $shown of $total jobs", Modifier.padding(top = 4.dp, start = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+// widens a component by [h] on each side (so the bar can run edge-to-edge inside a padded screen)
+fun Modifier.bleed(h: Dp) = layout { m, c ->
+    val e = h.roundToPx() * 2
+    val p = m.measure(c.copy(minWidth = c.maxWidth + e, maxWidth = c.maxWidth + e))
+    layout(c.maxWidth, p.height) { p.place(-e / 2, 0) }
+}
+@Composable fun BottomBar(tabs: List<Pair<Int, String>>, selected: String, onPick: (String) -> Unit) {
+    val ink = MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(Modifier.bleed(12.dp).fillMaxWidth(), color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shadowElevation = 12.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+        BoxWithConstraints(Modifier.navigationBarsPadding().padding(horizontal = 8.dp, vertical = 10.dp)) {
+            val w = maxOf(maxWidth / tabs.size, 84.dp)   // fills the width; scrolls sideways when there are many tabs
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                tabs.forEach { (icon, label) ->
+                    val on = label == selected
+                    Column(Modifier.width(w).clip(RoundedCornerShape(20.dp)).clickable { onPick(label) }.padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.clip(RoundedCornerShape(16.dp)).background(if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent).padding(horizontal = 22.dp, vertical = 8.dp)) {
+                            Ic(icon, if (on) MaterialTheme.colorScheme.primary else ink, 26.dp)
+                        }
+                        Text(label, Modifier.padding(top = 2.dp), fontSize = 12.sp, maxLines = 1, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, color = if (on) MaterialTheme.colorScheme.primary else ink)
+                    }
+                }
+            }
+        }
     }
 }
