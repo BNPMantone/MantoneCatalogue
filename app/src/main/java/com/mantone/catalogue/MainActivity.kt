@@ -270,6 +270,7 @@ fun notifyUser(ctx: Context, id: Int, title: String, text: String) {
 
 val WORKER_ROLES = listOf("Printing", "Cutting", "Delivery", "Lamination", "Foil", "Spot UV", "Binding", "Packing")
 val ROLES = listOf("Admin", "Supervisor", "Printing Manager", "Movement") + WORKER_ROLES
+val JOB_STEPS = listOf("Printing", "Cutting", "Coating", "Lamination", "Foil", "Spot UV", "Binding", "Packing", "Delivery")
 val Navy = Color(0xFF1F3A5F); val Orange = Color(0xFFE67E22); val Green = Color(0xFF388E3C); val Grey = Color(0xFF757575); val Blue = Color(0xFF1E88E5); val Yellow = Color(0xFFFBC02D)
 fun isAdmin(r: List<String>) = "Admin" in r
 // A user can hold several roles. Old single-role users still work.
@@ -282,6 +283,7 @@ fun dur(m: Long) = if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m"
 
 @Suppress("UNCHECKED_CAST") fun stepsOf(j: M): List<M> = (j["steps"] as? List<M>) ?: listOf()
 fun curProc(j: M) = stepsOf(j).getOrNull(j.n("cur").toInt())?.s("proc") ?: ""
+fun deliveryCompleted(j: M) = j.s("status") == "DELIVERED" || stepsOf(j).any { it.s("proc") == "Delivery" && it.n("done") > 0L }
 // A job is visible to a role ONLY while it is that role's turn. Delivery role also does Coating.
 // "working": the job's current step has been assigned (not a job still waiting on hold at creation) and belongs to one of the roles
 fun working(roles: List<String>, j: M): Boolean {
@@ -333,6 +335,7 @@ fun photosTxt(j: M): String = if (j.n("photos") > 0) " | Photos " + j.n("photos"
 fun urgent(j: M) = j.s("priority") == "Urgent"
 fun setPriority(id: String, p: String, who: String) { db.collection("jobs").document(id).update("priority", p).track(); logEvent("Changed priority", who, id, detail = "→ $p") }
 fun jstat(j: M) = if (j.b("cancelled")) "CANCELLED" else if (j.b("hold")) "ON HOLD" else j.s("status")
+fun activeJobsCount(jobs: List<M>) = jobs.count { jstat(it) !in listOf("DELIVERED", "CANCELLED") }
 
 @Composable fun col(name: String): List<M> {
     var l by remember { mutableStateOf(listOf<M>()) }
@@ -584,6 +587,37 @@ class MainActivity : ComponentActivity() {
         val pg = if ((!worker && page == "history") || (!adm && (page == "logs" || page == "trash"))) "home" else page
         BackHandler(pg != "home") { page = "home" }
         val jobs = col("jobs")
+        var managerTab by remember { mutableStateOf("Home") }
+        var dashboardFilter by remember { mutableStateOf<String?>(null) }
+        var jobSearch by remember { mutableStateOf("") }
+        var jobStep by remember { mutableStateOf<String?>(null) }
+        var searchExpanded by remember { mutableStateOf(false) }
+        val managerJobsVisible = manager && (
+            managerTab == "Jobs" ||
+                (worker && managerTab == "My Tasks") ||
+                ("Movement" in roles && managerTab == "Movement") ||
+                (managerTab == "Home" && dashboardFilter != null)
+            )
+        val jobsVisible = pg == "history" || pg == "trash" || (pg == "home" && if (manager) managerJobsVisible else true)
+        val stepFilterVisible = pg == "home" && (
+            (manager && (managerTab == "Jobs" || ("Movement" in roles && managerTab == "Movement")) &&
+                roles.any { it in listOf("Movement", "Admin", "Printing Manager", "Supervisor") }) ||
+                (!manager && "Movement" in roles)
+            )
+        LaunchedEffect(jobsVisible) {
+            if (!jobsVisible) {
+                jobSearch = ""
+                searchExpanded = false
+            }
+        }
+        LaunchedEffect(stepFilterVisible) { if (!stepFilterVisible) jobStep = null }
+        val query = if (jobsVisible) jobSearch.trim() else ""
+        val searchedJobs = jobs.filter { job ->
+            query.isEmpty() || job.s("client").contains(query, ignoreCase = true) ||
+                job.s("jobName").contains(query, ignoreCase = true) ||
+                job.s("id").contains(query, ignoreCase = true)
+        }
+        val visibleJobs = if (!stepFilterVisible || jobStep == null) searchedJobs else searchedJobs.filter { curProc(it) == jobStep }
         ModalNavigationDrawer(drawerState = drawer, drawerContent = {
             Surface(Modifier.fillMaxHeight().width((LocalConfiguration.current.screenWidthDp * 0.45f).coerceIn(170f, 340f).dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
                 Column(Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()) {
@@ -604,21 +638,64 @@ class MainActivity : ComponentActivity() {
             }
         }) {
             Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)).background(Navy).padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
+                        .background(Navy).padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     TextButton({ if (pg == "home") { scope.launch { drawer.open() } } else { page = "home" } }) { Ic(if (pg == "home") R.drawable.ic_menu else R.drawable.ic_arrow_left, Color.White, 26.dp) }
-                    Text("${roles.joinToString(" + ")} • $name", color = Color.White, modifier = Modifier.weight(1f))
-                    TextButton({ refresh() }, Modifier.size(48.dp), contentPadding = PaddingValues(0.dp)) { Ic(R.drawable.ic_refresh_cw, Color.White, 24.dp) }
-                    Spacer(Modifier.width(4.dp))
+                    if (jobsVisible && searchExpanded) {
+                        OutlinedTextField(
+                            value = jobSearch,
+                            onValueChange = { jobSearch = it },
+                            placeholder = { Text("Search jobs", color = Color.White.copy(alpha = 0.75f), maxLines = 1) },
+                            leadingIcon = { Ic(R.drawable.ic_search, Color.White, 20.dp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                cursorColor = Color.White,
+                                focusedBorderColor = Color.White,
+                                unfocusedBorderColor = Color.White.copy(alpha = 0.65f)
+                            )
+                        )
+                        IconButton(onClick = { searchExpanded = false; jobSearch = "" }) {
+                            Ic(R.drawable.ic_x, Color.White, 22.dp)
+                        }
+                    } else {
+                        Text("${roles.joinToString(" + ")} • $name", color = Color.White, modifier = Modifier.weight(1f))
+                        if (jobsVisible) {
+                            IconButton(onClick = { searchExpanded = true }) {
+                                Ic(R.drawable.ic_search, Color.White, 24.dp)
+                            }
+                        } else {
+                            TextButton({ refresh() }, Modifier.size(48.dp), contentPadding = PaddingValues(0.dp)) {
+                                Ic(R.drawable.ic_refresh_cw, Color.White, 24.dp)
+                            }
+                        }
+                    }
                 }
                 if (loading.intValue > 0) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
                 Box(Modifier.weight(1f).padding(horizontal = 12.dp + sidePad(640.dp))) {
                     when (pg) {
                         "settings" -> SettingsScreen()
                         "about" -> AboutScreen()
-                        "history" -> History(jobs, name)
+                        "history" -> History(searchedJobs, name)
                         "logs" -> Logs()
-                        "trash" -> Trash(name)
-                        else -> if (manager) Manage(jobs, roles, name) else if ("Movement" in roles && worker) MoveWork(jobs, roles, name) else if ("Movement" in roles) MovementBoard(jobs) else Worker(roles, jobs, name)
+                        "trash" -> Trash(name, jobSearch)
+                        else -> if (manager) {
+                            Manage(
+                                visibleJobs, roles, name, managerTab, { managerTab = it },
+                                dashboardFilter, { dashboardFilter = it },
+                                jobStep, { jobStep = it }
+                            )
+                        } else if ("Movement" in roles && worker) {
+                            MoveWork(visibleJobs, roles, name, jobStep) { jobStep = it }
+                        } else if ("Movement" in roles) {
+                            MovementBoard(visibleJobs, showStepFilter = stepFilterVisible, stepFilter = jobStep) { jobStep = it }
+                        } else Worker(roles, visibleJobs, name)
                     }
                 }
             }
@@ -670,8 +747,8 @@ class MainActivity : ComponentActivity() {
 }
 
 // Every step this user completed: job, client, when they received it, when they finished it
-@Composable fun History(jobs: List<M>, who: String) {
-    val rows = jobs.flatMap { j -> stepsOf(j).filter { it.n("done") > 0 && it.s("by") == who }.map { j to it } }.sortedByDescending { it.second.n("done") }
+@Composable fun History(jobs: List<M>, who: String, stepFilter: String? = null) {
+    val rows = jobs.flatMap { j -> stepsOf(j).filter { it.n("done") > 0 && it.s("by") == who && (stepFilter == null || it.s("proc") == stepFilter) }.map { j to it } }.sortedByDescending { it.second.n("done") }
     if (rows.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text("No completed jobs yet", style = MaterialTheme.typography.titleMedium, color = Color.Gray, textAlign = TextAlign.Center)
     } else LazyColumn {
@@ -685,6 +762,49 @@ class MainActivity : ComponentActivity() {
 @Composable fun sidePad(max: Dp): Dp = ((LocalConfiguration.current.screenWidthDp.dp - max) / 2).coerceAtLeast(0.dp)
 
 fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED" -> Grey; "ON HOLD" -> Yellow; "CANCELLED" -> Color(0xFFD32F2F); else -> Blue }
+
+@Composable fun JobStepFilterButton(
+    stepFilter: String?,
+    onStepFilterChange: (String?) -> Unit,
+    inactiveTint: Color = MaterialTheme.colorScheme.primary
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) {
+            Icon(
+                painterResource(R.drawable.ic_filter),
+                contentDescription = "Filter jobs by step",
+                tint = if (stepFilter == null) inactiveTint else Orange
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            (listOf("All steps") + JOB_STEPS).forEach { step ->
+                DropdownMenuItem(
+                    text = { Text(step) },
+                    onClick = {
+                        onStepFilterChange(step.takeUnless { it == "All steps" })
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable fun JobListHeader(
+    title: String,
+    showStepFilter: Boolean,
+    stepFilter: String?,
+    onStepFilterChange: (String?) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        if (showStepFilter) JobStepFilterButton(stepFilter, onStepFilterChange)
+    }
+}
 
 // Admin card: only Job ID + Client. Tap = completed steps. Tap a step = its details.
 @Composable fun AdminJob(j: M, roles: List<String>, who: String) {
@@ -749,31 +869,39 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
     }
 }
 
-@Composable fun Manage(jobs: List<M>, roles: List<String>, who: String) {
+@Composable fun Manage(
+    jobs: List<M>,
+    roles: List<String>,
+    who: String,
+    selectedTab: String,
+    onSelectTab: (String) -> Unit,
+    dashboardFilter: String?,
+    onDashboardFilterChange: (String?) -> Unit,
+    stepFilter: String?,
+    onStepFilterChange: (String?) -> Unit
+) {
     val isAdm = "Admin" in roles
     val canCreate = isAdm || "Printing Manager" in roles
     val worker = roles.any { it in WORKER_ROLES }
+    val canFilterSteps = roles.any { it in listOf("Movement", "Admin", "Printing Manager", "Supervisor") }
     val tabs = buildList { add(R.drawable.ic_layout_dashboard to "Home"); add(R.drawable.ic_clipboard_list to "Jobs"); if (worker) add(R.drawable.ic_wrench to "My Tasks"); if ("Movement" in roles) add(R.drawable.ic_truck to "Movement"); if (canCreate) add(R.drawable.ic_circle_plus to "New"); if (isAdm) add(R.drawable.ic_users to "Users") }
-    var sel by remember { mutableStateOf("Home") }
-    val tab = if (tabs.any { it.second == sel }) sel else "Home"
-    var filter by remember { mutableStateOf<String?>(null) }
+    val tab = if (tabs.any { it.second == selectedTab }) selectedTab else "Home"
     val sorted = jobs.sortedByDescending { it.n("createdAt") }
     val by = { s: String -> sorted.filter { jstat(it) == s } }
-    val empty = @Composable { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No Jobs Available", style = MaterialTheme.typography.titleMedium, color = Color.Gray, textAlign = TextAlign.Center) } }
-    BackHandler(filter != null) { filter = null }
+    BackHandler(dashboardFilter != null) { onDashboardFilterChange(null) }
     Column {
         Box(Modifier.weight(1f)) {
             when (tab) {
-                "Home" -> if (filter == null) LazyColumn {
+                "Home" -> if (dashboardFilter == null) LazyColumn {
                     item {
                         Spacer(Modifier.height(8.dp))
-                        Row { Stat("All jobs", sorted.size, Navy) { filter = "All jobs" }; Stat("In production", by("IN PRODUCTION").size, Blue) { filter = "IN PRODUCTION" } }
-                        Row { Stat("Ready to dispatch", by("READY TO DISPATCH").size, Green) { filter = "READY TO DISPATCH" }; Stat("Delivered", by("DELIVERED").size, Grey) { filter = "DELIVERED" } }
-                        Row { Stat("On hold", by("ON HOLD").size, Yellow) { filter = "ON HOLD" }; Stat("Cancelled", by("CANCELLED").size, Color(0xFFD32F2F)) { filter = "CANCELLED" } }
+                        Row { Stat("All jobs", sorted.size, Navy) { onDashboardFilterChange("All jobs") }; Stat("In production", by("IN PRODUCTION").size, Blue) { onDashboardFilterChange("IN PRODUCTION") } }
+                        Row { Stat("Ready to dispatch", by("READY TO DISPATCH").size, Green) { onDashboardFilterChange("READY TO DISPATCH") }; Stat("Delivered", by("DELIVERED").size, Grey) { onDashboardFilterChange("DELIVERED") } }
+                        Row { Stat("On hold", by("ON HOLD").size, Yellow) { onDashboardFilterChange("ON HOLD") }; Stat("Cancelled", by("CANCELLED").size, Color(0xFFD32F2F)) { onDashboardFilterChange("CANCELLED") } }
                         Text("Tap a tile to see its jobs", Modifier.fillMaxWidth().padding(top = 12.dp), color = Color.Gray, textAlign = TextAlign.Center)
                     }
                 } else {
-                    val f = filter ?: ""
+                    val f = dashboardFilter
                     val list = if (f == "All jobs") sorted else by(f)
                     LazyColumn {
                         item { Text("${f.lowercase().replaceFirstChar { it.uppercase() }} • ${list.size}", Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.titleMedium) }
@@ -782,14 +910,37 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                         items(list) { AdminJob(it, roles, who) }
                     }
                 }
-                "Jobs" -> if (sorted.isEmpty()) empty() else LazyColumn { items(sorted) { AdminJob(it, roles, who) } }
+                "Jobs" -> {
+                    val jobList = if (stepFilter == "Delivery") {
+                        sorted.sortedWith(compareBy<M> { deliveryCompleted(it) }.thenByDescending { it.n("createdAt") })
+                    } else sorted
+                    val count = if (stepFilter == null) activeJobsCount(jobList) else jobList.size
+                    LazyColumn {
+                        item {
+                            JobListHeader(
+                                if (stepFilter == null) "Active Job: $count" else "$stepFilter Job: $count",
+                                canFilterSteps,
+                                stepFilter,
+                                onStepFilterChange
+                            )
+                        }
+                        if (jobList.isEmpty()) item {
+                            Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
+                                Text("No Jobs Available", style = MaterialTheme.typography.titleMedium, color = Color.Gray, textAlign = TextAlign.Center)
+                            }
+                        } else items(jobList) { AdminJob(it, roles, who) }
+                    }
+                }
                 "My Tasks" -> Worker(roles, jobs, who)
-                "Movement" -> MovementBoard(jobs)
+                "Movement" -> MovementBoard(jobs, showStepFilter = "Movement" in roles, stepFilter = stepFilter, onStepFilterChange = onStepFilterChange)
                 "New" -> NewJob(who)
                 else -> Users(who)
             }
         }
-        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) { tabs.forEach { (e, l) -> NavigationBarItem(tab == l, { sel = l; filter = null }, { Ic(e) }, label = { Text(l) }) } }
+        NavigationBar(
+            modifier = Modifier.clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) { tabs.forEach { (e, l) -> NavigationBarItem(tab == l, { onSelectTab(l); onDashboardFilterChange(null) }, { Ic(e) }, label = { Text(l) }) } }
     }
 }
 
@@ -1064,15 +1215,23 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
 }
 
 // Deleted jobs: admin can restore (keeps all progress) or delete permanently
-@Composable fun Trash(who: String) {
-    val del = col("deletedJobs").sortedByDescending { it.n("deletedAt") }
+@Composable fun Trash(who: String, search: String = "") {
+    val allDeleted = col("deletedJobs")
+    val query = search.trim()
+    val del = allDeleted.filter { job ->
+        query.isEmpty() || job.s("client").contains(query, ignoreCase = true) ||
+            job.s("jobName").contains(query, ignoreCase = true) ||
+            job.s("id").contains(query, ignoreCase = true)
+    }.sortedByDescending { it.n("deletedAt") }
     var purge by remember { mutableStateOf<M?>(null) }
     purge?.let { j ->
         AlertDialog(onDismissRequest = { purge = null }, title = { Text("Delete job #${j.s("id")} permanently?") }, text = { Text("This cannot be undone.") },
             confirmButton = { Button({ purgeJob(j.s("_id"), who); purge = null }, colors = redBtn()) { Text("DELETE FOREVER") } },
             dismissButton = { TextButton({ purge = null }) { Text("Cancel") } })
     }
-    if (del.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No deleted jobs", style = MaterialTheme.typography.titleMedium, color = Color.Gray) }
+    if (del.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(if (allDeleted.isEmpty()) "No deleted jobs" else "No matching jobs", style = MaterialTheme.typography.titleMedium, color = Color.Gray)
+    }
     else LazyColumn {
         item { Text("Deleted jobs • ${del.size}", Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.titleMedium) }
         items(del) { j ->
@@ -1243,25 +1402,50 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
     }
 }
 
-@Composable fun MovementBoard(jobs: List<M>) {
-    val list = jobs.filter { !it.b("cancelled") && it.s("status") != "DELIVERED" }
-        .sortedByDescending { j -> maxOf(stepsOf(j).maxOfOrNull { it.n("done") } ?: 0L, j.n("createdAt")) }
-    if (list.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text("No Jobs In Progress", style = MaterialTheme.typography.titleMedium, color = Color.Gray, textAlign = TextAlign.Center)
-    } else LazyColumn {
-        item { Text("Jobs in progress • ${list.size}", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium) }
+@Composable fun MovementBoard(
+    jobs: List<M>,
+    showStepFilter: Boolean = false,
+    stepFilter: String? = null,
+    onStepFilterChange: (String?) -> Unit = {}
+) {
+    val activeJobs = jobs.filter {
+        !it.b("cancelled") && (it.s("status") != "DELIVERED" || (stepFilter == "Delivery" && deliveryCompleted(it)))
+    }
+    val list = if (stepFilter == "Delivery") {
+        activeJobs.sortedWith(compareBy<M> { deliveryCompleted(it) }.thenByDescending { j -> maxOf(stepsOf(j).maxOfOrNull { it.n("done") } ?: 0L, j.n("createdAt")) })
+    } else {
+        activeJobs.sortedByDescending { j -> maxOf(stepsOf(j).maxOfOrNull { it.n("done") } ?: 0L, j.n("createdAt")) }
+    }
+    val count = if (stepFilter == null) activeJobsCount(list) else list.size
+    LazyColumn {
+        item {
+            JobListHeader(
+                if (stepFilter == null) "Active Job: $count" else "$stepFilter Job: $count",
+                showStepFilter,
+                stepFilter,
+                onStepFilterChange
+            )
+        }
+        if (list.isEmpty()) item {
+            Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
+                Text("No Jobs In Progress", style = MaterialTheme.typography.titleMedium, color = Color.Gray, textAlign = TextAlign.Center)
+            }
+        }
         items(list) { MoveCard(it) }
     }
 }
 
 // Movement + worker roles on the same person: two tabs
-@Composable fun MoveWork(jobs: List<M>, roles: List<String>, who: String) {
+@Composable fun MoveWork(jobs: List<M>, roles: List<String>, who: String, stepFilter: String?, onStepFilterChange: (String?) -> Unit) {
     var tab by remember { mutableStateOf(0) }
     Column {
         TabRow(selectedTabIndex = tab) {
             Tab(tab == 0, { tab = 0 }, icon = { Ic(R.drawable.ic_truck, size = 20.dp) }, text = { Text("Movement") })
             Tab(tab == 1, { tab = 1 }, icon = { Ic(R.drawable.ic_wrench, size = 20.dp) }, text = { Text("My Tasks") })
         }
-        Box(Modifier.weight(1f)) { if (tab == 0) MovementBoard(jobs) else Worker(roles, jobs, who) }
+        Box(Modifier.weight(1f)) {
+            if (tab == 0) MovementBoard(jobs, showStepFilter = "Movement" in roles, stepFilter = stepFilter, onStepFilterChange = onStepFilterChange)
+            else Worker(roles, jobs, who)
+        }
     }
 }
