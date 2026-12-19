@@ -34,7 +34,7 @@ class JobWatchService : Service() {
     // Ongoing + delete-intent: if the user swipes it away, Android calls us back and we post it again.
     private fun watchNotif(): Notification {
         val del = PendingIntent.getForegroundService(this, 7, Intent(this, JobWatchService::class.java).setAction("RESHOW"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return Notification.Builder(this, "watch").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Mantone Catalogue")
+        return Notification.Builder(this, "watch").setSmallIcon(R.drawable.ic_bell).setContentTitle("Mantone Catalogue")
             .setContentText("Watching for new jobs").setOngoing(true).setOnlyAlertOnce(true).setDeleteIntent(del).build()
     }
     private fun repost() { if (!stopped) getSystemService(NotificationManager::class.java).notify(77, watchNotif()) }
@@ -78,11 +78,11 @@ class JobWatchService : Service() {
         val key = { j: M -> j.s("id") + ":" + j.n("cur") }
         val fresh = jobs.filter { mine(roles, it) && !it.b("hold") && key(it) !in done }
         if (fresh.size > 3) notifyUser(this, 1, "Jobs waiting", "You have ${fresh.size} new jobs waiting for you")
-        else fresh.forEach { notifyUser(this, key(it).hashCode(), (if (urgent(it)) "🔥 Urgent job: " else "New job: ") + curProc(it), "#${it.s("id")} ${it.s("jobName")} — ${it.s("client")}") }
+        else fresh.forEach { notifyUser(this, key(it).hashCode(), (if (urgent(it)) "Urgent job: " else "New job: ") + curProc(it), "#${it.s("id")} ${it.s("jobName")} — ${it.s("client")}") }
         done.addAll(fresh.map(key))
         // a job I am working on was put on hold / cancelled
         jobs.filter { working(roles, it) && !it.b("cancelled") && it.b("hold") && "H:${it.s("id")}:${it.n("holdAt")}" !in done }.forEach {
-            notifyUser(this, ("H" + it.s("id")).hashCode(), "⏸ Job on hold", "#${it.s("id")} ${it.s("jobName")} is ON HOLD")
+            notifyUser(this, ("H" + it.s("id")).hashCode(), "Job on hold", "#${it.s("id")} ${it.s("jobName")} is ON HOLD")
             done.add("H:${it.s("id")}:${it.n("holdAt")}")
         }
         jobs.filter { working(roles, it) && it.b("cancelled") && "C:${it.s("id")}" !in done }.forEach {
@@ -90,7 +90,7 @@ class JobWatchService : Service() {
             done.add("C:${it.s("id")}")
         }
         jobs.filter { j -> working(roles, j) && !j.b("cancelled") && j.n("qtyChangeAt") > 0 && j.n("qtyChangeAt") >= (stepsOf(j).getOrNull(j.n("cur").toInt())?.n("at") ?: 0L) && "Q:${j.s("id")}:${j.n("qtyChangeAt")}" !in done }.forEach {
-            notifyUser(this, ("Q" + it.s("id")).hashCode(), "✏️ Quantity changed — #${it.s("id")} ${it.s("jobName")}", it.s("qtyChange"))
+            notifyUser(this, ("Q" + it.s("id")).hashCode(), "Quantity changed — #${it.s("id")} ${it.s("jobName")}", it.s("qtyChange"))
             done.add("Q:${it.s("id")}:${it.n("qtyChangeAt")}")
         }
         // Movement role: alert after EVERY completed step of any job (counted from the moment this user first started watching)
@@ -102,9 +102,9 @@ class JobWatchService : Service() {
             if (steps.size > 3) notifyUser(this, 2, "Steps completed", "${steps.size} steps were completed. Open the app to see each job's status.")
             else steps.forEach { (j, i, st) ->
                 val next = stepsOf(j).getOrNull(i + 1)?.s("proc")
-                notifyUser(this, ("M" + j.s("id") + i).hashCode(), (if (urgent(j)) "🔥 " else "") + "${st.s("proc")} Completed — #${j.s("id")} ${j.s("jobName")}",
+                notifyUser(this, ("M" + j.s("id") + i).hashCode(), (if (urgent(j)) "URGENT • " else "") + "${st.s("proc")} Completed — #${j.s("id")} ${j.s("jobName")}",
                     "Client: ${j.s("client")}\nDesign ${j.s("design")} | Qty ${j.n("qty")}${photosTxt(j)}" + optsOf(j).let { if (it.isNotEmpty()) "\n$it" else "" } +
-                        "\nCompleted by ${st.s("by")} • ${ts(st.n("done"))}\n" + (if (next != null) "Next: $next" else "Job delivered ✅"))
+                        "\nCompleted by ${st.s("by")} • ${ts(st.n("done"))}\n" + (if (next != null) "Next: $next" else "Job delivered"))
             }
             steps.forEach { done.add("M:${it.first.s("id")}:${it.second}") }
         }

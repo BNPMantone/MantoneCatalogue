@@ -62,7 +62,10 @@ import com.google.android.gms.tasks.Task
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Source
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.res.painterResource
 import androidx.core.content.FileProvider
 import java.io.File
@@ -197,13 +200,15 @@ fun changePassword(cur: String, new: String, cb: (String?) -> Unit) {
         .addOnSuccessListener { u.updatePassword(new).addOnSuccessListener { cb(null) }.addOnFailureListener { cb("Could not change password: ${it.message}") } }
         .addOnFailureListener { cb("Current password is incorrect") }
 }
+// Lucide icon pack (res/drawable/ic_*.xml), tinted with the surrounding content colour
+@Composable fun Ic(id: Int, tint: Color = LocalContentColor.current, size: Dp = 22.dp, modifier: Modifier = Modifier) = Icon(painterResource(id), null, modifier.size(size), tint)
 @Composable fun swColors() = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = Blue, checkedBorderColor = Blue, uncheckedThumbColor = Color(0xFFB0B8C4), uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant, uncheckedBorderColor = MaterialTheme.colorScheme.outline)
 // solid, bright red with white text in BOTH light and dark mode (the theme's own "error" colour turns pale pink in dark mode)
 @Composable fun redBtn() = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F), contentColor = Color.White, disabledContainerColor = Grey, disabledContentColor = Color.White)
 @Composable fun blueBtn() = ButtonDefaults.buttonColors(containerColor = Blue, contentColor = Color.White, disabledContainerColor = Grey, disabledContentColor = Color.White)
 @Composable fun orangeBtn() = ButtonDefaults.buttonColors(containerColor = Orange, contentColor = Color.White, disabledContainerColor = Grey, disabledContentColor = Color.White)
 @Composable fun DonePopup(text: String?, onClose: () -> Unit) {
-    if (text != null) AlertDialog(onDismissRequest = onClose, title = { Text("Done") }, text = { Text(text) }, confirmButton = { Button(onClose, colors = blueBtn()) { Text("OK") } })
+    if (text != null) AlertDialog(onDismissRequest = onClose, icon = { Ic(R.drawable.ic_circle_check, Green, 36.dp) }, title = { Text("Done") }, text = { Text(text) }, confirmButton = { Button(onClose, colors = blueBtn()) { Text("OK") } })
 }
 @Composable fun PasswordField(value: String, label: String, onChange: (String) -> Unit) {
     var show by remember { mutableStateOf(false) }
@@ -240,6 +245,15 @@ fun darkScheme() = darkColorScheme(
     background = Color(0xFF121417), onBackground = Color(0xFFE6EAEF), surface = Color(0xFF1E2227), onSurface = Color(0xFFE6EAEF),
     surfaceVariant = Color(0xFF2A3038), onSurfaceVariant = Color(0xFFB8C2CF), outline = Color(0xFF7D8896), outlineVariant = Color(0xFF3A424C), surfaceTint = Color(0xFF90CAF9),
     surfaceContainerLowest = Color(0xFF0E1013), surfaceContainerLow = Color(0xFF1A1E23), surfaceContainer = Color(0xFF1E2227), surfaceContainerHigh = Color(0xFF262B32), surfaceContainerHighest = Color(0xFF2E343C))
+val AppShapes = Shapes(extraSmall = RoundedCornerShape(16.dp), small = RoundedCornerShape(14.dp), medium = RoundedCornerShape(20.dp), large = RoundedCornerShape(24.dp), extraLarge = RoundedCornerShape(28.dp))
+val AppTypography = Typography(
+    headlineLarge = TextStyle(fontSize = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
+    headlineSmall = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.2).sp),
+    titleLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
+    titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+    titleSmall = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+    bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 22.sp), bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+    labelLarge = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
 var freshLaunch = false                 // true only for a brand-new launch (not resume / rotation)
 var notifAsked by mutableStateOf(false) // notification permission question finished for this launch
 var notifWarn by mutableStateOf(false)   // shown once per fresh launch when notifications are blocked
@@ -250,7 +264,7 @@ fun notifyUser(ctx: Context, id: Int, title: String, text: String) {
     val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     nm.createNotificationChannel(android.app.NotificationChannel("jobs", "Job alerts", NotificationManager.IMPORTANCE_HIGH))
     val pi = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
-    nm.notify(id, Notification.Builder(ctx, "jobs").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(text.lineSequence().first()).setStyle(Notification.BigTextStyle().bigText(text))
+    nm.notify(id, Notification.Builder(ctx, "jobs").setSmallIcon(R.drawable.ic_bell).setContentTitle(title).setContentText(text.lineSequence().first()).setStyle(Notification.BigTextStyle().bigText(text))
         .setContentIntent(pi).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
 }
 
@@ -408,19 +422,19 @@ class MainActivity : ComponentActivity() {
         val sp = getSharedPreferences("s", MODE_PRIVATE)
         if (savedInstanceState == null) { freshLaunch = true; notifAsked = false }
         darkMode = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("dark", false)
-        setContent { MaterialTheme(colorScheme = if (darkMode) darkScheme() else lightScheme()) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Box(Modifier.fillMaxSize()) { Box(Modifier.fillMaxSize().then(if (syncState != "ok") Modifier.blur(16.dp) else Modifier)) { App(sp) }; NotifBanner(); SyncOverlay(); UpdateGate() } } } }
+        setContent { MaterialTheme(colorScheme = if (darkMode) darkScheme() else lightScheme(), typography = AppTypography, shapes = AppShapes) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Box(Modifier.fillMaxSize()) { Box(Modifier.fillMaxSize().then(if (syncState != "ok") Modifier.blur(16.dp) else Modifier)) { App(sp) }; NotifBanner(); SyncOverlay(); UpdateGate() } } } }
     }
 }
 
-@Composable fun Item(title: String, body: String = "", accent: Color? = null, btns: List<Pair<String, () -> Unit>> = listOf(), btnEnabled: Boolean = true, rich: AnnotatedString? = null) {
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(2.dp)) {
+@Composable fun Item(title: String, body: String = "", accent: Color? = null, btns: List<Pair<String, () -> Unit>> = listOf(), btnEnabled: Boolean = true, rich: AnnotatedString? = null, leads: List<Pair<Int, Color>> = listOf()) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(0.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Row(Modifier.height(IntrinsicSize.Min)) {
-            if (accent != null) Box(Modifier.width(8.dp).fillMaxHeight().background(accent))
+            if (accent != null) Box(Modifier.width(6.dp).fillMaxHeight().background(accent))
             Column(Modifier.padding(12.dp).weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) { leads.forEach { (icon, c) -> Ic(icon, c, 20.dp); Spacer(Modifier.width(6.dp)) }; Text(title, style = MaterialTheme.typography.titleMedium) }
                 if (rich != null) Text(rich, color = MaterialTheme.colorScheme.onSurfaceVariant) else if (body.isNotEmpty()) Text(body, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 btns.forEach { (l, f) ->
-                    Button(f, Modifier.fillMaxWidth().height(56.dp).padding(top = 8.dp), shape = RoundedCornerShape(12.dp), enabled = btnEnabled, colors = blueBtn()) { Text(l, fontWeight = FontWeight.Bold, color = Color.White) }
+                    Button(f, Modifier.fillMaxWidth().height(56.dp).padding(top = 8.dp), shape = RoundedCornerShape(16.dp), enabled = btnEnabled, colors = blueBtn()) { Text(l, fontWeight = FontWeight.Bold, color = Color.White) }
                 }
             }
         }
@@ -493,7 +507,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                     }
-                }, Modifier.fillMaxWidth().height(56.dp).padding(top = 12.dp), shape = RoundedCornerShape(12.dp), enabled = !busy,
+                }, Modifier.fillMaxWidth().height(56.dp).padding(top = 12.dp), shape = RoundedCornerShape(16.dp), enabled = !busy,
                     colors = orangeBtn()) {
                     if (busy) CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp) else Text("LOGIN")
                 }
@@ -574,26 +588,26 @@ class MainActivity : ComponentActivity() {
             Surface(Modifier.fillMaxHeight().width((LocalConfiguration.current.screenWidthDp * 0.45f).coerceIn(170f, 340f).dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
                 Column(Modifier.fillMaxHeight().statusBarsPadding().navigationBarsPadding()) {
                     Text("Mantone Catalogue", Modifier.padding(16.dp), style = MaterialTheme.typography.titleMedium)
-                    if (worker) NavigationDrawerItem(label = { Text("📜  Job History") }, selected = pg == "history", modifier = Modifier.padding(horizontal = 12.dp),
+                    if (worker) NavigationDrawerItem(icon = { Ic(R.drawable.ic_history) }, label = { Text("Job History") }, selected = pg == "history", modifier = Modifier.padding(horizontal = 12.dp),
                         onClick = { page = "history"; scope.launch { drawer.close() } })
                     if (adm) {
-                        NavigationDrawerItem(label = { Text("🧾  Activity Logs") }, selected = pg == "logs", modifier = Modifier.padding(horizontal = 12.dp), onClick = { page = "logs"; scope.launch { drawer.close() } })
-                        NavigationDrawerItem(label = { Text("🗑️  Deleted Jobs") }, selected = pg == "trash", modifier = Modifier.padding(horizontal = 12.dp), onClick = { page = "trash"; scope.launch { drawer.close() } })
+                        NavigationDrawerItem(icon = { Ic(R.drawable.ic_scroll_text) }, label = { Text("Activity Logs") }, selected = pg == "logs", modifier = Modifier.padding(horizontal = 12.dp), onClick = { page = "logs"; scope.launch { drawer.close() } })
+                        NavigationDrawerItem(icon = { Ic(R.drawable.ic_trash) }, label = { Text("Deleted Jobs") }, selected = pg == "trash", modifier = Modifier.padding(horizontal = 12.dp), onClick = { page = "trash"; scope.launch { drawer.close() } })
                     }
-                    NavigationDrawerItem(label = { Text("⚙️  Settings") }, selected = pg == "settings", modifier = Modifier.padding(horizontal = 12.dp),
+                    NavigationDrawerItem(icon = { Ic(R.drawable.ic_settings) }, label = { Text("Settings") }, selected = pg == "settings", modifier = Modifier.padding(horizontal = 12.dp),
                         onClick = { page = "settings"; scope.launch { drawer.close() } })
-                    NavigationDrawerItem(label = { Text("ℹ️  About") }, selected = pg == "about", modifier = Modifier.padding(horizontal = 12.dp), onClick = { page = "about"; scope.launch { drawer.close() } })
+                    NavigationDrawerItem(icon = { Ic(R.drawable.ic_info) }, label = { Text("About") }, selected = pg == "about", modifier = Modifier.padding(horizontal = 12.dp), onClick = { page = "about"; scope.launch { drawer.close() } })
                     Spacer(Modifier.weight(1f))
-                    NavigationDrawerItem(label = { Text("🚪  Logout") }, selected = false, modifier = Modifier.padding(12.dp),
+                    NavigationDrawerItem(icon = { Ic(R.drawable.ic_log_out) }, label = { Text("Logout") }, selected = false, modifier = Modifier.padding(12.dp),
                         onClick = { scope.launch { drawer.close() }; logout(server = true) })
                 }
             }
         }) {
             Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
-                Row(Modifier.fillMaxWidth().background(Navy).padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({ if (pg == "home") { scope.launch { drawer.open() } } else { page = "home" } }) { Text(if (pg == "home") "☰" else "←", color = Color.White, style = MaterialTheme.typography.titleLarge) }
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)).background(Navy).padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ if (pg == "home") { scope.launch { drawer.open() } } else { page = "home" } }) { Ic(if (pg == "home") R.drawable.ic_menu else R.drawable.ic_arrow_left, Color.White, 26.dp) }
                     Text("${roles.joinToString(" + ")} • $name", color = Color.White, modifier = Modifier.weight(1f))
-                    TextButton({ refresh() }, Modifier.size(48.dp), contentPadding = PaddingValues(0.dp)) { Text("⟳", fontSize = 30.sp, color = Color.White) }
+                    TextButton({ refresh() }, Modifier.size(48.dp), contentPadding = PaddingValues(0.dp)) { Ic(R.drawable.ic_refresh_cw, Color.White, 24.dp) }
                     Spacer(Modifier.width(4.dp))
                 }
                 if (loading.intValue > 0) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Orange)
@@ -622,15 +636,15 @@ class MainActivity : ComponentActivity() {
     var busy by remember { mutableStateOf(false) }; var msg by remember { mutableStateOf("") }; var ok by remember { mutableStateOf(false) }
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Text("SETTINGS", Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.titleMedium)
-        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(2.dp)) {
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(0.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("🌙  Dark mode", Modifier.weight(1f))
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { Ic(R.drawable.ic_moon); Spacer(Modifier.width(12.dp)); Text("Dark mode") }
                 Switch(darkMode, { darkMode = it; ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putBoolean("dark", it).apply() }, colors = swColors())
             }
         }
-        Card(Modifier.fillMaxWidth().padding(top = 12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(2.dp)) {
+        Card(Modifier.fillMaxWidth().padding(top = 12.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(0.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("🔔  Job notifications", Modifier.weight(1f))
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { Ic(R.drawable.ic_bell); Spacer(Modifier.width(12.dp)); Text("Job notifications") }
                 if (notifOn) Text("Enabled", color = Green, fontWeight = FontWeight.Bold)
                 if (!notifOn) Button({ if (Build.VERSION.SDK_INT >= 33) askNotif.launch(Manifest.permission.POST_NOTIFICATIONS) else notifSettings() }, colors = orangeBtn()) { Text("ENABLE") }
             }
@@ -647,9 +661,9 @@ class MainActivity : ComponentActivity() {
                 e != null -> { ok = false; msg = e }
                 np != cp -> { ok = false; msg = "Passwords don't match" }
                 np == cur -> { ok = false; msg = "The new password must be different" }
-                else -> { busy = true; msg = ""; changePassword(cur, np) { r -> busy = false; if (r == null) { ok = true; msg = "Password changed ✅"; cur = ""; np = ""; cp = "" } else { ok = false; msg = r } } }
+                else -> { busy = true; msg = ""; changePassword(cur, np) { r -> busy = false; if (r == null) { ok = true; msg = "Password changed"; cur = ""; np = ""; cp = "" } else { ok = false; msg = r } } }
             }
-        }, Modifier.fillMaxWidth().height(56.dp).padding(top = 8.dp), enabled = !busy, shape = RoundedCornerShape(12.dp), colors = blueBtn()) {
+        }, Modifier.fillMaxWidth().height(56.dp).padding(top = 8.dp), enabled = !busy, shape = RoundedCornerShape(16.dp), colors = blueBtn()) {
             if (busy) CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp) else Text("CHANGE PASSWORD")
         }
     }
@@ -694,11 +708,11 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
         dismissButton = { TextButton({ confirmDel = false }) { Text("Cancel") } })
     val opts = listOfNotNull(if (j.b("lam")) "Lamination" else null, if (j.b("foil")) "Foil" else null, if (j.b("spot")) "Spot UV" else null,
         if (j.s("coating") != "None" && j.s("coating").isNotEmpty()) j.s("coating") else null).ifEmpty { listOf("No finishing") }.joinToString(" • ")
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { open = !open; sel = null }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(2.dp)) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { open = !open; sel = null }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(0.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Row(Modifier.height(IntrinsicSize.Min)) {
-            Box(Modifier.width(8.dp).fillMaxHeight().background(statusColor(jstat(j))))
+            Box(Modifier.width(6.dp).fillMaxHeight().background(statusColor(jstat(j))))
             Column(Modifier.padding(12.dp).weight(1f)) {
-                Text((if (urgent(j)) "🔥 " else "") + "#${j.s("id")}  •  ${j.s("client")}", style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) { if (urgent(j)) { Ic(R.drawable.ic_flame, Orange, 20.dp); Spacer(Modifier.width(6.dp)) }; Text("#${j.s("id")}  •  ${j.s("client")}", style = MaterialTheme.typography.titleMedium) }
                 Text(j.s("jobName"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (open) {
                     Text("Design ${j.s("design")} | Qty ${j.n("qty")}${photosTxt(j)}\n$opts", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -710,7 +724,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                     val done = stepsOf(j).withIndex().filter { it.value.n("done") > 0 }
                     if (done.isEmpty()) Text("None yet", color = Color.Gray)
                     done.forEach { (i, s) ->
-                        Text("✅ ${s.s("proc")}", Modifier.fillMaxWidth().clickable { sel = if (sel == i) null else i }.padding(vertical = 10.dp))
+                        Row(Modifier.fillMaxWidth().clickable { sel = if (sel == i) null else i }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) { Ic(R.drawable.ic_circle_check, Green, 20.dp); Spacer(Modifier.width(8.dp)); Text(s.s("proc")) }
                         if (sel == i) Text("Assigned: ${ts(s.n("at"))}\nCompleted: ${ts(s.n("done"))}\nCompleted by: ${s.s("by")}\nTime taken: ${dur((s.n("done") - s.n("at")) / 60000)}",
                             Modifier.padding(start = 24.dp, bottom = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -719,16 +733,16 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                     if (pend.isEmpty()) Text("None — all steps done", color = Color.Gray)
                     pend.forEach { (i, s) ->
                         val now = i == j.n("cur").toInt()
-                        Text((if (now) "🟡 " else "⬜ ") + s.s("proc") + (if (now) (if (s.n("at") == 0L) " — not started (on hold)" else " — waiting since ${ts(s.n("at"))}") else ""), Modifier.padding(vertical = 4.dp))
+                        Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) { Ic(if (now) R.drawable.ic_circle_dot else R.drawable.ic_circle, if (now) Yellow else Color.Gray, 18.dp); Spacer(Modifier.width(8.dp)); Text(s.s("proc") + (if (now) (if (s.n("at") == 0L) " — not started (on hold)" else " — waiting since ${ts(s.n("at"))}") else "")) }
                     }
                     if (canHC) {
-                        OutlinedButton({ editDlg = true }, Modifier.fillMaxWidth().padding(top = 12.dp), shape = RoundedCornerShape(12.dp)) { Text("✏️ EDIT JOB") }
-                        OutlinedButton({ prioDlg = true }, Modifier.fillMaxWidth().padding(top = 8.dp), shape = RoundedCornerShape(12.dp)) { Text("PRIORITY: ${j.s("priority").ifEmpty { "Normal" }}  (tap to change)") }
-                        Button({ if (j.b("hold")) resumeJob(j.s("_id"), who) else holdJob(j.s("_id"), who) }, Modifier.fillMaxWidth().padding(top = 12.dp), shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Yellow, contentColor = Color.Black)) { Text(if (j.b("hold")) "▶ RESUME JOB" else "⏸ PUT ON HOLD") }
-                        OutlinedButton({ confirmCancel = true }, Modifier.fillMaxWidth().padding(top = 8.dp), shape = RoundedCornerShape(12.dp)) { Text("CANCEL JOB") }
+                        OutlinedButton({ editDlg = true }, Modifier.fillMaxWidth().padding(top = 12.dp), shape = RoundedCornerShape(16.dp)) { Ic(R.drawable.ic_pencil, size = 18.dp); Spacer(Modifier.width(8.dp)); Text("EDIT JOB") }
+                        OutlinedButton({ prioDlg = true }, Modifier.fillMaxWidth().padding(top = 8.dp), shape = RoundedCornerShape(16.dp)) { Text("PRIORITY: ${j.s("priority").ifEmpty { "Normal" }}  (tap to change)") }
+                        Button({ if (j.b("hold")) resumeJob(j.s("_id"), who) else holdJob(j.s("_id"), who) }, Modifier.fillMaxWidth().padding(top = 12.dp), shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Yellow, contentColor = Color.Black)) { Ic(if (j.b("hold")) R.drawable.ic_play else R.drawable.ic_circle_pause, size = 18.dp); Spacer(Modifier.width(8.dp)); Text(if (j.b("hold")) "RESUME JOB" else "PUT ON HOLD") }
+                        OutlinedButton({ confirmCancel = true }, Modifier.fillMaxWidth().padding(top = 8.dp), shape = RoundedCornerShape(16.dp)) { Text("CANCEL JOB") }
                     }
-                    if (canDel) Button({ confirmDel = true }, Modifier.fillMaxWidth().padding(top = 12.dp), shape = RoundedCornerShape(12.dp), colors = redBtn()) { Text("DELETE JOB") }
+                    if (canDel) Button({ confirmDel = true }, Modifier.fillMaxWidth().padding(top = 12.dp), shape = RoundedCornerShape(16.dp), colors = redBtn()) { Text("DELETE JOB") }
                 }
             }
         }
@@ -739,7 +753,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
     val isAdm = "Admin" in roles
     val canCreate = isAdm || "Printing Manager" in roles
     val worker = roles.any { it in WORKER_ROLES }
-    val tabs = buildList { add("📊" to "Home"); add("📋" to "Jobs"); if (worker) add("🛠" to "My Tasks"); if ("Movement" in roles) add("🚚" to "Movement"); if (canCreate) add("➕" to "New"); if (isAdm) add("👥" to "Users") }
+    val tabs = buildList { add(R.drawable.ic_layout_dashboard to "Home"); add(R.drawable.ic_clipboard_list to "Jobs"); if (worker) add(R.drawable.ic_wrench to "My Tasks"); if ("Movement" in roles) add(R.drawable.ic_truck to "Movement"); if (canCreate) add(R.drawable.ic_circle_plus to "New"); if (isAdm) add(R.drawable.ic_users to "Users") }
     var sel by remember { mutableStateOf("Home") }
     val tab = if (tabs.any { it.second == sel }) sel else "Home"
     var filter by remember { mutableStateOf<String?>(null) }
@@ -775,7 +789,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                 else -> Users(who)
             }
         }
-        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) { tabs.forEach { (e, l) -> NavigationBarItem(tab == l, { sel = l; filter = null }, { Text(e) }, label = { Text(l) }) } }
+        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) { tabs.forEach { (e, l) -> NavigationBarItem(tab == l, { sel = l; filter = null }, { Ic(e) }, label = { Text(l) }) } }
     }
 }
 
@@ -797,9 +811,10 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
         if (opts.isNotEmpty()) append("\n$opts")
         append("\nReceived: ${ts(st.n("at"))}")
     }
-    Item((if (hold) "⏸ " else "") + (if (urgent(j)) "🔥 " else "") + "#${j.s("id")} ${j.s("jobName")}", "",
+    Item("#${j.s("id")} ${j.s("jobName")}", "",
         if (urgent(j) && !hold) Orange else statusColor(jstat(j)),
-        listOf((if (hold) "JOB ON HOLD" else "${curProc(j)} Completed") to { confirm = true }), !hold, rich)
+        listOf((if (hold) "JOB ON HOLD" else "${curProc(j)} Completed") to { confirm = true }), !hold, rich,
+        listOfNotNull(if (hold) R.drawable.ic_circle_pause to Yellow else null, if (urgent(j)) R.drawable.ic_flame to Orange else null))
 }
 
 // Worker: sees ONLY jobs whose current step belongs to their role. Sections appear only when they have jobs.
@@ -809,7 +824,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
     if (list.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text("No Jobs Available For You", style = MaterialTheme.typography.titleMedium, color = Color.Gray, textAlign = TextAlign.Center)
     } else LazyColumn {
-        if (urg.isNotEmpty()) { item { Text("🔥 Urgent Jobs • ${urg.size}", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium) }; items(urg) { WorkCard(it, who) } }
+        if (urg.isNotEmpty()) { item { Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) { Ic(R.drawable.ic_flame, Orange, 20.dp); Spacer(Modifier.width(6.dp)); Text("Urgent Jobs • ${urg.size}", style = MaterialTheme.typography.titleMedium) } }; items(urg) { WorkCard(it, who) } }
         if (active.isNotEmpty()) { item { Text("Active Jobs • ${active.size}", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium) }; items(active) { WorkCard(it, who) } }
         if (held.isNotEmpty()) { item { Text("On Hold • ${held.size}", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium) }; items(held) { WorkCard(it, who) } }
     }
@@ -863,12 +878,12 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                         busy = true; msg = ""
                         createJob(client.trim(), name.trim(), d, q, photos.toLongOrNull() ?: 0L, lam, foil, spot, coating, priority, onHold, who) { err ->
                             busy = false
-                            if (err == null) { msg = ""; popup = if (onHold) "Job created ON HOLD ✅" else "Job created ✅ — sent to Printing"; client = ""; name = ""; qty = ""; photos = ""; design = null; coating = "None"; lam = false; foil = false; spot = false; onHold = false; priority = "Normal" }
+                            if (err == null) { msg = ""; popup = if (onHold) "Job created ON HOLD" else "Job created — sent to Printing"; client = ""; name = ""; qty = ""; photos = ""; design = null; coating = "None"; lam = false; foil = false; spot = false; onHold = false; priority = "Normal" }
                             else { ok = false; msg = "Failed: $err" }
                         }
                     }
                 }
-            }, Modifier.fillMaxWidth().height(56.dp).padding(top = 8.dp), enabled = !busy, shape = RoundedCornerShape(12.dp), colors = orangeBtn()) {
+            }, Modifier.fillMaxWidth().height(56.dp).padding(top = 8.dp), enabled = !busy, shape = RoundedCornerShape(16.dp), colors = orangeBtn()) {
                 if (busy) CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp) else Text("CREATE JOB")
             }
         }
@@ -910,15 +925,15 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
         text = { Text("They are logged out immediately and can no longer sign in. To reuse this phone number later, also delete the account in Firebase console > Authentication.") },
         confirmButton = { Button({ confirm = false; db.collection("users").document(u.s("_id")).delete(); logEvent("Deleted user", who, target = u.s("name")) }, colors = redBtn()) { Text("DELETE") } },
         dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { open = !open }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(2.dp)) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { open = !open }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(0.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Column(Modifier.padding(12.dp)) {
             Text("${u.s("name")} — ${rolesOf(u).joinToString(" + ")}", style = MaterialTheme.typography.titleMedium)
-            if (u.s("phone").isNotEmpty()) Text("📞 ${u.s("phone")}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (u.s("phone").isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.drawable.ic_phone, MaterialTheme.colorScheme.onSurfaceVariant, 16.dp); Spacer(Modifier.width(6.dp)); Text(u.s("phone"), color = MaterialTheme.colorScheme.onSurfaceVariant) }
             if (open) {
                 if (u.s("name") == "admin") Text("Main admin account (locked)", color = Color.Gray)
                 else {
-                    Button(onEdit, Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp), shape = RoundedCornerShape(12.dp), colors = orangeBtn()) { Text("EDIT ROLES") }
-                    OutlinedButton({ confirm = true }, Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp), shape = RoundedCornerShape(12.dp)) { Text("DELETE USER") }
+                    Button(onEdit, Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp), shape = RoundedCornerShape(16.dp), colors = orangeBtn()) { Text("EDIT ROLES") }
+                    OutlinedButton({ confirm = true }, Modifier.fillMaxWidth().height(52.dp).padding(top = 8.dp), shape = RoundedCornerShape(16.dp)) { Text("DELETE USER") }
                 }
             }
         }
@@ -960,7 +975,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
             h.postDelayed({ if (!fin) { fin = true; busy = false; ok = false; msg = "No response from the server. The user is NOT saved to the cloud until you are online." } }, 12000)
             createAccount(n.trim(), normPhone(ph), p, ROLES.filter { it in sel }) { e ->
                 fin = true; h.removeCallbacksAndMessages(null); busy = false
-                if (e == null) { logEvent("Created user", who, target = n.trim(), detail = "Roles: " + ROLES.filter { it in sel }.joinToString(", ")); msg = ""; popup = "User created ✅\n\nShare the password with them now. It can't be viewed later."; n = ""; ph = ""; p = ""; c = ""; sel = setOf() }
+                if (e == null) { logEvent("Created user", who, target = n.trim(), detail = "Roles: " + ROLES.filter { it in sel }.joinToString(", ")); msg = ""; popup = "User created\n\nShare the password with them now. It can't be viewed later."; n = ""; ph = ""; p = ""; c = ""; sel = setOf() }
                 else { ok = false; msg = e }
             }
         }) { Text("CREATE USER") } },
@@ -994,7 +1009,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                     users.any { it.s("phone") == normPhone(ph) } -> { ok = false; msg = "That phone number already has an account" }
                     else -> { msg = ""; confirmAdd = true }
                 }
-            }, Modifier.fillMaxWidth().height(56.dp).padding(top = 8.dp), enabled = !busy, shape = RoundedCornerShape(12.dp), colors = orangeBtn()) {
+            }, Modifier.fillMaxWidth().height(56.dp).padding(top = 8.dp), enabled = !busy, shape = RoundedCornerShape(16.dp), colors = orangeBtn()) {
                 if (busy) CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp) else Text("ADD USER")
             }
         }
@@ -1017,8 +1032,8 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
             } else {
                 Text("Could not refresh", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                 Text("Check your internet connection.", Modifier.padding(top = 4.dp, bottom = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Button({ refresh() }, Modifier.width(220.dp).height(52.dp), shape = RoundedCornerShape(12.dp), colors = orangeBtn()) { Text("REFRESH AGAIN") }
-                OutlinedButton({ (ctx as? Activity)?.finishAffinity() }, Modifier.width(220.dp).height(52.dp).padding(top = 8.dp), shape = RoundedCornerShape(12.dp)) { Text("EXIT") }
+                Button({ refresh() }, Modifier.width(220.dp).height(52.dp), shape = RoundedCornerShape(16.dp), colors = orangeBtn()) { Text("REFRESH AGAIN") }
+                OutlinedButton({ (ctx as? Activity)?.finishAffinity() }, Modifier.width(220.dp).height(52.dp).padding(top = 8.dp), shape = RoundedCornerShape(16.dp)) { Text("EXIT") }
             }
         }
     }
@@ -1131,13 +1146,15 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
             Image(painterResource(R.drawable.ic_logo), "Mantone Catalogue logo", Modifier.size(112.dp))
             Text("Mantone Catalogue", Modifier.padding(top = 16.dp), style = MaterialTheme.typography.titleLarge)
             Text("Version ${info.versionName} (${info.longVersionCode})", Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Button({ Updater.check() }, Modifier.padding(top = 24.dp).width(240.dp).height(52.dp), enabled = !Updater.checking, shape = RoundedCornerShape(12.dp),
+            Button({ Updater.check() }, Modifier.padding(top = 24.dp).width(240.dp).height(52.dp), enabled = !Updater.checking, shape = RoundedCornerShape(16.dp),
                 colors = blueBtn()) {
                 if (Updater.checking) CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp) else Text("CHECK FOR UPDATES")
             }
             if (Updater.checked && !Updater.checking)
-                Text(if (Updater.failed) "Couldn't check for updates.\nCheck your internet connection." else "You're up to date ✅", Modifier.padding(top = 12.dp), textAlign = TextAlign.Center,
-                    color = if (Updater.failed) MaterialTheme.colorScheme.error else Green)
+                Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (!Updater.failed) { Ic(R.drawable.ic_circle_check, Green, 20.dp); Spacer(Modifier.width(6.dp)) }
+                    Text(if (Updater.failed) "Couldn't check for updates.\nCheck your internet connection." else "You're up to date", textAlign = TextAlign.Center, color = if (Updater.failed) MaterialTheme.colorScheme.error else Green)
+                }
         }
         Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Credits(MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.onSurface)
@@ -1158,7 +1175,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
             if (Updater.downloading) {
                 LinearProgressIndicator(progress = { Updater.progress / 100f }, Modifier.padding(top = 20.dp).fillMaxWidth())
                 Text("Downloading… ${Updater.progress}%", Modifier.padding(top = 8.dp))
-            } else Button({ Updater.install(ctx) }, Modifier.padding(top = 20.dp).fillMaxWidth().height(52.dp), shape = RoundedCornerShape(12.dp), colors = blueBtn()) { Text("DOWNLOAD & INSTALL") }
+            } else Button({ Updater.install(ctx) }, Modifier.padding(top = 20.dp).fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp), colors = blueBtn()) { Text("DOWNLOAD & INSTALL") }
             if (Updater.error.isNotEmpty()) Text(Updater.error, Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
         }
     }
@@ -1171,16 +1188,16 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFD32F2F)), elevation = CardDefaults.cardElevation(8.dp)) {
             Row(Modifier.padding(start = 14.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Notification permission denied. You will not receive Job Notifications.", Modifier.weight(1f), color = Color.White)
-                TextButton({ notifWarn = false }) { Text("✕", color = Color.White, fontSize = 20.sp) }
+                TextButton({ notifWarn = false }) { Ic(R.drawable.ic_x, Color.White, 20.dp) }
             }
         }
     }
 }
 
-// "Made With ❤️ by" on line 1, the name on line 2
+// "Made With (heart) by" on line 1, the name on line 2
 @Composable fun Credits(color: Color, nameColor: Color) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("Made With ❤️ by", color = color)
+        Row(verticalAlignment = Alignment.CenterVertically) { Text("Made With ", color = color); Ic(R.drawable.ic_heart_fill, Color(0xFFE53935), 14.dp); Text(" by", color = color) }
         Text("Ballava", color = nameColor, fontWeight = FontWeight.Bold)
     }
 }
@@ -1201,20 +1218,24 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
     val done = stepsOf(j).withIndex().filter { it.value.n("done") > 0 }
     val last = done.maxByOrNull { it.value.n("done") }
     val opts = optsOf(j)
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(2.dp)) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), elevation = CardDefaults.cardElevation(0.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
         Row(Modifier.height(IntrinsicSize.Min)) {
-            Box(Modifier.width(8.dp).fillMaxHeight().background(statusColor(jstat(j))))
+            Box(Modifier.width(6.dp).fillMaxHeight().background(statusColor(jstat(j))))
             Column(Modifier.padding(12.dp).weight(1f)) {
-                Text((if (urgent(j)) "🔥 " else "") + "#${j.s("id")}  •  ${j.s("client")}", style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) { if (urgent(j)) { Ic(R.drawable.ic_flame, Orange, 20.dp); Spacer(Modifier.width(6.dp)) }; Text("#${j.s("id")}  •  ${j.s("client")}", style = MaterialTheme.typography.titleMedium) }
                 Text(j.s("jobName"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Design ${j.s("design")} | Qty ${j.n("qty")}${photosTxt(j)}" + (if (opts.isNotEmpty()) "\n$opts" else ""), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(if (last != null) "${last.value.s("proc")} Completed" else "Not started yet", Modifier.padding(top = 10.dp), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                if (j.b("hold")) Text("⏸ ON HOLD by ${j.s("holdBy").ifEmpty { "—" }} • ${ts(j.n("holdAt"))}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (done.isNotEmpty()) Text((if (open) "▾ " else "▸ ") + "Completed steps (${done.size}) — tap to ${if (open) "hide" else "see details"}",
-                    Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.primary)
+                if (j.b("hold")) Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.drawable.ic_circle_pause, Yellow, 18.dp); Spacer(Modifier.width(6.dp)); Text("ON HOLD by ${j.s("holdBy").ifEmpty { "—" }} • ${ts(j.n("holdAt"))}", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                if (done.isNotEmpty()) Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Ic(if (open) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, MaterialTheme.colorScheme.primary, 20.dp); Spacer(Modifier.width(4.dp))
+                    Text("Completed steps (${done.size}) — tap to ${if (open) "hide" else "see details"}", color = MaterialTheme.colorScheme.primary)
+                }
                 if (open) done.sortedBy { it.value.n("done") }.forEach { (_, s) ->
-                    Text("✅ ${s.s("proc")}\nReceived ${ts(s.n("at"))}\nCompleted ${ts(s.n("done"))} by ${s.s("by").ifEmpty { "—" }}\nTime taken: ${dur((s.n("done") - s.n("at")) / 60000)}",
-                        Modifier.padding(start = 8.dp, bottom = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.padding(start = 8.dp, bottom = 8.dp)) {
+                        Ic(R.drawable.ic_circle_check, Green, 20.dp, Modifier.padding(top = 2.dp)); Spacer(Modifier.width(8.dp))
+                        Text("${s.s("proc")}\nReceived ${ts(s.n("at"))}\nCompleted ${ts(s.n("done"))} by ${s.s("by").ifEmpty { "—" }}\nTime taken: ${dur((s.n("done") - s.n("at")) / 60000)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
                 Text(buildAnnotatedString { append("Current step: "); withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(curProc(j)) } }, Modifier.padding(top = if (done.isEmpty()) 8.dp else 0.dp))
             }
@@ -1238,8 +1259,8 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
     var tab by remember { mutableStateOf(0) }
     Column {
         TabRow(selectedTabIndex = tab) {
-            Tab(tab == 0, { tab = 0 }, text = { Text("🚚 Movement") })
-            Tab(tab == 1, { tab = 1 }, text = { Text("🛠 My Tasks") })
+            Tab(tab == 0, { tab = 0 }, icon = { Ic(R.drawable.ic_truck, size = 20.dp) }, text = { Text("Movement") })
+            Tab(tab == 1, { tab = 1 }, icon = { Ic(R.drawable.ic_wrench, size = 20.dp) }, text = { Text("My Tasks") })
         }
         Box(Modifier.weight(1f)) { if (tab == 0) MovementBoard(jobs) else Worker(roles, jobs, who) }
     }
