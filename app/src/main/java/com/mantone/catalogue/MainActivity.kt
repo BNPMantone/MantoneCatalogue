@@ -269,7 +269,7 @@ fun notifyUser(ctx: Context, id: Int, title: String, text: String) {
         .setContentIntent(pi).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
 }
 
-val WORKER_ROLES = listOf("Printing", "Cutting", "Delivery", "Lamination", "Foil", "Spot UV", "Binding", "Packing")
+val WORKER_ROLES = listOf("Printing", "Cutting", "Delivery", "Lamination", "Foil", "Spot UV", "Binding")
 val ROLES = listOf("Admin", "Supervisor", "Printing Manager", "Movement") + WORKER_ROLES
 val Navy = Color(0xFF1F3A5F); val Orange = Color(0xFFE67E22); val Green = Color(0xFF388E3C); val Grey = Color(0xFF757575); val Blue = Color(0xFF1E88E5); val Yellow = Color(0xFFFBC02D)
 fun isAdmin(r: List<String>) = "Admin" in r
@@ -277,7 +277,7 @@ fun isAdmin(r: List<String>) = "Admin" in r
 fun rolesOf(u: Map<String, Any?>): List<String> {
     val l = (u["roles"] as? List<*>)?.map { it.toString() } ?: listOf(u["role"]?.toString() ?: "")
     val legacy = u["roles"] == null   // the very first admin accounts were saved with the single role "Supervisor"
-    return l.flatMap { when { it == "Lamination+Foil" -> listOf("Lamination", "Foil"); legacy && it == "Supervisor" -> listOf("Admin"); else -> listOf(it) } }.filter { it.isNotEmpty() }
+    return l.flatMap { when { it == "Lamination+Foil" -> listOf("Lamination", "Foil"); legacy && it == "Supervisor" -> listOf("Admin"); else -> listOf(it) } }.filter { it.isNotEmpty() && it != "Packing" }
 }
 fun dur(m: Long) = if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m"
 
@@ -332,7 +332,10 @@ fun optsOf(j: M) = listOfNotNull(if (j.b("lam")) "Lamination" else null, if (j.b
 // Photos Qty is optional: 0 means "no photos needed" and is simply not shown
 fun photosTxt(j: M): String = if (j.n("photos") > 0) " | Photos " + j.n("photos") else ""
 // list order: active work first, finished work last
-fun statusRank(j: M) = when (jstat(j)) { "IN PRODUCTION" -> 0; "ON HOLD" -> 1; "READY TO DISPATCH" -> 2; "DELIVERED" -> 3; else -> 4 }
+fun statusRank(j: M) = when (jstat(j)) { "IN PRODUCTION" -> 0; "ON HOLD" -> 1; "READY TO DISPATCH", "PARTIALLY DELIVERED" -> 2; "DELIVERED" -> 3; else -> 4 }
+// Deliveries made so far: [{qty, by, at (ready since), done (delivered at)}]
+fun deliveriesOf(j: M): List<M> = (j["deliveries"] as? List<*>)?.filterIsInstance<Map<*, *>>()?.map { m -> m.entries.associate { it.key.toString() to it.value } } ?: listOf()
+fun designTxt(j: M): String = if (j.n("design") > 0) "Design ${j.n("design")} | " else ""   // design is skipped when there are no photos
 fun urgent(j: M) = j.s("priority") == "Urgent"
 fun setPriority(id: String, p: String, who: String) { db.collection("jobs").document(id).update("priority", p).track(); logEvent("Changed priority", who, id, detail = "→ $p") }
 fun jstat(j: M) = if (j.b("cancelled")) "CANCELLED" else if (j.b("hold")) "ON HOLD" else j.s("status")
@@ -364,11 +367,11 @@ fun createJob(client: String, jobName: String, design: Int, qty: Long, photos: L
             if (lam) f += "Lamination"
             if (foil) f += "Foil"
             if (spot) f += "Spot UV"
-            f += listOf("Binding", "Packing", "Delivery")
+            f += listOf("Binding", "Delivery")
             val t = now()
             val steps = f.mapIndexed { i, p -> mapOf("proc" to p, "at" to (if (i == 0 && !hold) t else 0L), "done" to 0L, "by" to "") }
             db.collection("jobs").document(id).set(mapOf("id" to id, "client" to client, "jobName" to jobName, "design" to design.toLong(), "qty" to qty, "photos" to photos,
-                "lam" to lam, "foil" to foil, "spot" to spot, "coating" to coating, "status" to "IN PRODUCTION", "priority" to priority, "hold" to hold, "holdAt" to (if (hold) t else 0L), "holdBy" to (if (hold) who else ""), "cancelled" to false, "cur" to 0L, "steps" to steps, "createdAt" to t))
+                "lam" to lam, "foil" to foil, "spot" to spot, "coating" to coating, "status" to "IN PRODUCTION", "priority" to priority, "delivered" to 0L, "deliveries" to listOf<Map<String, Any>>(), "hold" to hold, "holdAt" to (if (hold) t else 0L), "holdBy" to (if (hold) who else ""), "cancelled" to false, "cur" to 0L, "steps" to steps, "createdAt" to t))
             logEvent("Created job", who, id, detail = "$jobName • $client • Qty $qty" + if (hold) " • created on hold" else "")
             done(null)
         }
@@ -383,13 +386,14 @@ fun complete(id: String, expect: Long, who: String) {
         val cur = (d.getLong("cur") ?: 0L).toInt()
         if (cur.toLong() == expect && d.getBoolean("hold") != true && d.getBoolean("cancelled") != true) {
             val st = (d.get("steps") as List<Map<String, Any?>>).map { it.toMutableMap() }
+            if (st[cur]["proc"] == "Delivery") return@runTransaction Unit   // deliveries are recorded with a quantity, see deliver()
             val tm = now()
             st[cur]["done"] = tm; st[cur]["by"] = who
             val upd = mutableMapOf<String, Any>("steps" to st)
             if (cur + 1 < st.size) {
                 st[cur + 1]["at"] = tm
                 upd["cur"] = (cur + 1).toLong()
-                upd["status"] = if (st[cur + 1]["proc"] == "Delivery") "READY TO DISPATCH" else "IN PRODUCTION"   // automatic after Packing
+                upd["status"] = if (st[cur + 1]["proc"] == "Delivery") "READY TO DISPATCH" else "IN PRODUCTION"   // Binding done -> ready for delivery
             } else { upd["status"] = "DELIVERED"; upd["deliveredAt"] = tm }
             t.update(ref, upd)
         }
@@ -397,6 +401,33 @@ fun complete(id: String, expect: Long, who: String) {
     }.track()
 }
 
+// Partial / full delivery: records WHO delivered HOW MANY and WHEN. The job becomes DELIVERED when everything is delivered.
+@Suppress("UNCHECKED_CAST")
+fun deliver(id: String, qty: Long, who: String, done: (String?) -> Unit) {
+    val ref = db.collection("jobs").document(id)
+    db.runTransaction { t ->
+        val d = t.get(ref)
+        val cur = (d.getLong("cur") ?: 0L).toInt()
+        val st = (d.get("steps") as List<Map<String, Any?>>).map { it.toMutableMap() }
+        val total = d.getLong("qty") ?: 0L; val got = d.getLong("delivered") ?: 0L
+        when {
+            d.getBoolean("hold") == true -> "This job is on hold"
+            d.getBoolean("cancelled") == true -> "This job was cancelled"
+            st.getOrNull(cur)?.get("proc") != "Delivery" -> "This job is not ready for delivery"
+            qty <= 0L || qty > total - got -> "Enter a quantity from 1 to ${total - got}"
+            else -> {
+                val tm = now(); val newTotal = got + qty
+                val entry = mapOf("qty" to qty, "by" to who, "at" to ((st[cur]["at"] as? Number)?.toLong() ?: 0L), "done" to tm)
+                val list = ((d.get("deliveries") as? List<Map<String, Any?>>) ?: listOf()) + entry
+                val up = mutableMapOf<String, Any>("delivered" to newTotal, "deliveries" to list)
+                if (newTotal == total) { st[cur]["done"] = tm; st[cur]["by"] = who; up["steps"] = st; up["status"] = "DELIVERED"; up["deliveredAt"] = tm }
+                else up["status"] = "PARTIALLY DELIVERED"
+                t.update(ref, up); null
+            }
+        }
+    }.track().addOnSuccessListener { r -> if (r == null) logEvent("Delivered", who, id, detail = "$qty delivered"); done(r) }
+        .addOnFailureListener { done("Could not save. Check your connection and try again.") }
+}
 fun holdJob(id: String, who: String) { db.collection("jobs").document(id).update(mapOf("hold" to true, "holdAt" to now(), "holdBy" to who)).track(); logEvent("Put on hold", who, id) }
 fun cancelJob(id: String, who: String) { db.collection("jobs").document(id).update(mapOf("cancelled" to true, "cancelledAt" to now())).track(); logEvent("Cancelled job", who, id) }
 // Resuming a job that was created on hold assigns it to Printing at that moment.
@@ -675,7 +706,7 @@ class MainActivity : ComponentActivity() {
 // Every step this user completed: job, client, when they received it, when they finished it
 @Composable fun History(jobs: List<M>, who: String) {
     var q by remember { mutableStateOf("") }
-    val every = jobs.flatMap { j -> stepsOf(j).filter { it.n("done") > 0 && it.s("by") == who }.map { j to it } }.sortedByDescending { it.second.n("done") }
+    val every = jobs.flatMap { j -> (stepsOf(j).filter { it.n("done") > 0 && it.s("by") == who && it.s("proc") != "Delivery" } + deliveriesOf(j).filter { it.s("by") == who }.map { e -> mapOf("proc" to "Delivery — ${e.n("qty")} delivered", "at" to e.n("at"), "done" to e.n("done"), "by" to who) }).map { j to it } }.sortedByDescending { it.second.n("done") }
     val rows = if (q.isBlank()) every else every.filter { listOf(it.first).search(q, JobFilter()).isNotEmpty() }
     if (every.isEmpty()) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text("No completed jobs yet", style = MaterialTheme.typography.titleMedium, color = Color.Gray, textAlign = TextAlign.Center)
@@ -691,7 +722,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable fun sidePad(max: Dp): Dp = ((LocalConfiguration.current.screenWidthDp.dp - max) / 2).coerceAtLeast(0.dp)
 
-fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED" -> Grey; "ON HOLD" -> Yellow; "CANCELLED" -> Color(0xFFD32F2F); else -> Blue }
+fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "PARTIALLY DELIVERED" -> Color(0xFF00897B); "DELIVERED" -> Grey; "ON HOLD" -> Yellow; "CANCELLED" -> Color(0xFFD32F2F); else -> Blue }
 
 // Admin card: only Job ID + Client. Tap = completed steps. Tap a step = its details.
 @Composable fun AdminJob(j: M, roles: List<String>, who: String) {
@@ -722,11 +753,20 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                 Row(verticalAlignment = Alignment.CenterVertically) { if (urgent(j)) { Ic(R.drawable.ic_flame, Orange, 20.dp); Spacer(Modifier.width(6.dp)) }; Text("#${j.s("id")}  •  ${j.s("client")}", style = MaterialTheme.typography.titleMedium) }
                 Text(j.s("jobName"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (open) {
-                    Text("Design ${j.s("design")} | Qty ${j.n("qty")}${photosTxt(j)}\n$opts", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${designTxt(j)}Qty ${j.n("qty")}${photosTxt(j)}\n$opts", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(jstat(j) + if (jstat(j) !in listOf("DELIVERED", "CANCELLED")) " — now at ${curProc(j)}" else "", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleSmall)
                     if (j.b("hold") && !j.b("cancelled")) Text("On hold by ${j.s("holdBy").ifEmpty { "—" }} • ${ts(j.n("holdAt"))}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Priority: ${j.s("priority").ifEmpty { "Normal" }}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("Created: ${ts(j.n("createdAt"))}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (deliveriesOf(j).isNotEmpty()) {
+                        Text("Delivered ${j.n("delivered")} / ${j.n("qty")}", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall)
+                        deliveriesOf(j).forEach { e ->
+                            Row(Modifier.padding(vertical = 4.dp)) {
+                                Ic(R.drawable.ic_truck, Green, 18.dp, Modifier.padding(top = 2.dp)); Spacer(Modifier.width(8.dp))
+                                Text("${e.n("qty")} delivered by ${e.s("by")}\nReady since ${ts(e.n("at"))}\nDelivered ${ts(e.n("done"))}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                     Text("Completed steps (tap for details):", Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.primary)
                     val done = stepsOf(j).withIndex().filter { it.value.n("done") > 0 }
                     if (done.isEmpty()) Text("None yet", color = Color.Gray)
@@ -776,8 +816,9 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                     item {
                         Spacer(Modifier.height(8.dp))
                         Row { Stat("All jobs", sorted.size, Navy) { filter = "All jobs" }; Stat("In production", by("IN PRODUCTION").size, Blue) { filter = "IN PRODUCTION" } }
-                        Row { Stat("Ready to dispatch", by("READY TO DISPATCH").size, Green) { filter = "READY TO DISPATCH" }; Stat("Delivered", by("DELIVERED").size, Grey) { filter = "DELIVERED" } }
-                        Row { Stat("On hold", by("ON HOLD").size, Yellow) { filter = "ON HOLD" }; Stat("Cancelled", by("CANCELLED").size, Color(0xFFD32F2F)) { filter = "CANCELLED" } }
+                        Row { Stat("Ready to dispatch", by("READY TO DISPATCH").size, Green) { filter = "READY TO DISPATCH" }; Stat("Partially delivered", by("PARTIALLY DELIVERED").size, Color(0xFF00897B)) { filter = "PARTIALLY DELIVERED" } }
+                        Row { Stat("Delivered", by("DELIVERED").size, Grey) { filter = "DELIVERED" }; Stat("On hold", by("ON HOLD").size, Yellow) { filter = "ON HOLD" } }
+                        Row { Stat("Cancelled", by("CANCELLED").size, Color(0xFFD32F2F)) { filter = "CANCELLED" }; Spacer(Modifier.weight(1f)) }
                         Text("Tap a tile to see its jobs", Modifier.fillMaxWidth().padding(top = 12.dp), color = Color.Gray, textAlign = TextAlign.Center)
                     }
                 } else {
@@ -815,6 +856,8 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
 @Composable fun WorkCard(j: M, who: String) {
     val hold = j.b("hold")
     var confirm by remember { mutableStateOf(false) }
+    var showDeliver by remember { mutableStateOf(false) }
+    if (showDeliver) DeliverDialog(j, who) { showDeliver = false }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Confirm ${curProc(j)} completed?") },
         text = { Text("Job #${j.s("id")} ${j.s("jobName")} will move to the next step. This can't be undone.") },
         confirmButton = { Button({ confirm = false; complete(j.s("id"), j.n("cur"), who) }, colors = blueBtn()) { Text("YES, COMPLETED", color = Color.White, fontWeight = FontWeight.Bold) } },
@@ -825,13 +868,14 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
     val rich = buildAnnotatedString {
         if (hold) append("ON HOLD by ${j.s("holdBy").ifEmpty { "—" }} • ${ts(j.n("holdAt"))}\n")
         append("Your Job: "); withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(curProc(j)) }
-        append("\n${j.s("client")}\nDesign ${j.s("design")} | Qty ${j.n("qty")}${photosTxt(j)}")
+        append("\n${j.s("client")}\n${designTxt(j)}Qty ${j.n("qty")}${photosTxt(j)}")
         if (opts.isNotEmpty()) append("\n$opts")
+        if (curProc(j) == "Delivery") append("\nDelivered ${j.n("delivered")} of ${j.n("qty")} • Remaining ${j.n("qty") - j.n("delivered")}")
         append("\nReceived: ${ts(st.n("at"))}")
     }
     Item("#${j.s("id")} ${j.s("jobName")}", "",
         if (urgent(j) && !hold) Orange else statusColor(jstat(j)),
-        listOf((if (hold) "JOB ON HOLD" else "${curProc(j)} Completed") to { confirm = true }), !hold, rich,
+        listOf((if (hold) "JOB ON HOLD" else "${curProc(j)} Completed") to { if (curProc(j) == "Delivery") showDeliver = true else confirm = true }), !hold, rich,
         listOfNotNull(if (hold) R.drawable.ic_circle_pause to Yellow else null, if (urgent(j)) R.drawable.ic_flame to Orange else null))
 }
 
@@ -872,7 +916,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
             OutlinedTextField(photos, { photos = it.filter { c -> c.isDigit() }.take(9) }, label = { Text("Photos Qty (optional)") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
             Box(Modifier.padding(top = 8.dp)) {
-                OutlinedButton({ dMenu = true }, Modifier.fillMaxWidth().height(56.dp)) { Text(if (design == null) "Select Design (1–24)" else "Design: $design") }
+                OutlinedButton({ dMenu = true }, Modifier.fillMaxWidth().height(56.dp)) { Text(if (design == null) (if ((photos.toLongOrNull() ?: 0L) == 0L) "Design (optional — no photos)" else "Select Design (1–24)") else "Design: $design") }
                 if (dMenu) PickDialog("Select Design", (1..24).map { "$it" }, if (LocalConfiguration.current.screenWidthDp >= 600) 6 else 4, { design = it.toInt(); dMenu = false }) { dMenu = false }
             }
             Box(Modifier.padding(vertical = 8.dp)) {
@@ -891,14 +935,15 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
             Button({
                 val q = qty.toLongOrNull() ?: 0L
                 val d = design
+                val noPhotos = (photos.toLongOrNull() ?: 0L) == 0L
                 when {
                     client.isBlank() -> { ok = false; msg = "Enter the client name" }
                     name.isBlank() -> { ok = false; msg = "Enter the job name" }
                     q <= 0 -> { ok = false; msg = "Enter a quantity greater than 0" }
-                    d == null -> { ok = false; msg = "Select a design" }
+                    d == null && !noPhotos -> { ok = false; msg = "Select a design" }
                     else -> {
                         busy = true; msg = ""
-                        createJob(client.trim(), name.trim(), d, q, photos.toLongOrNull() ?: 0L, lam, foil, spot, coating, priority, onHold, who) { err ->
+                        createJob(client.trim(), name.trim(), d ?: 0, q, photos.toLongOrNull() ?: 0L, lam, foil, spot, coating, priority, onHold, who) { err ->
                             busy = false
                             if (err == null) { msg = ""; popup = if (onHold) "Job created ON HOLD" else "Job created — sent to Printing"; client = ""; name = ""; qty = ""; photos = ""; design = null; coating = "None"; lam = false; foil = false; spot = false; onHold = false; priority = "Normal" }
                             else { ok = false; msg = "Failed: $err" }
@@ -1080,6 +1125,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
             val q = qty.toLongOrNull() ?: 0L; val p = photos.toLongOrNull() ?: 0L
             if (isAdm && (client.isBlank() || name.isBlank())) err = "Client and Job Name can't be empty"
             else if (q <= 0) err = "Catalogue Qty must be greater than 0"
+            else if (q < j.n("delivered")) err = "Catalogue Qty can't be less than the ${j.n("delivered")} already delivered"
             else { editJob(j, if (isAdm) name.trim() else j.s("jobName"), if (isAdm) client.trim() else j.s("client"), q, p, who); onClose() }
         }) { Text("SAVE") } },
         dismissButton = { TextButton(onClose) { Text("Cancel") } })
@@ -1246,7 +1292,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
             Column(Modifier.padding(12.dp).weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) { if (urgent(j)) { Ic(R.drawable.ic_flame, Orange, 20.dp); Spacer(Modifier.width(6.dp)) }; Text("#${j.s("id")}  •  ${j.s("client")}", style = MaterialTheme.typography.titleMedium) }
                 Text(j.s("jobName"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Design ${j.s("design")} | Qty ${j.n("qty")}${photosTxt(j)}" + (if (opts.isNotEmpty()) "\n$opts" else ""), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${designTxt(j)}Qty ${j.n("qty")}${photosTxt(j)}" + (if (opts.isNotEmpty()) "\n$opts" else ""), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(if (last != null) "${last.value.s("proc")} Completed" else "Not started yet", Modifier.padding(top = 10.dp), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                 if (j.b("hold")) Row(verticalAlignment = Alignment.CenterVertically) { Ic(R.drawable.ic_circle_pause, Yellow, 18.dp); Spacer(Modifier.width(6.dp)); Text("ON HOLD by ${j.s("holdBy").ifEmpty { "—" }} • ${ts(j.n("holdAt"))}", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 if (done.isNotEmpty()) Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1259,6 +1305,7 @@ fun statusColor(s: String) = when (s) { "READY TO DISPATCH" -> Green; "DELIVERED
                         Text("${s.s("proc")}\nReceived ${ts(s.n("at"))}\nCompleted ${ts(s.n("done"))} by ${s.s("by").ifEmpty { "—" }}\nTime taken: ${dur((s.n("done") - s.n("at")) / 60000)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+                if (j.n("delivered") > 0) Text("Delivered ${j.n("delivered")} of ${j.n("qty")}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(buildAnnotatedString { append("Current step: "); withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(curProc(j)) } }, Modifier.padding(top = if (done.isEmpty()) 8.dp else 0.dp))
             }
         }
@@ -1322,9 +1369,9 @@ fun List<M>.search(q: String, f: JobFilter): List<M> {
     AlertDialog(onDismissRequest = onClose, title = { Text("Filter jobs") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (showStatus) FilterChips("Status", listOf("All", "IN PRODUCTION", "READY TO DISPATCH", "DELIVERED", "ON HOLD", "CANCELLED"), d.status, { d = d.copy(status = it) }) { if (it == "All") it else it.lowercase().replaceFirstChar { c -> c.uppercase() } }
+                if (showStatus) FilterChips("Status", listOf("All", "IN PRODUCTION", "READY TO DISPATCH", "PARTIALLY DELIVERED", "DELIVERED", "ON HOLD", "CANCELLED"), d.status, { d = d.copy(status = it) }) { if (it == "All") it else it.lowercase().replaceFirstChar { c -> c.uppercase() } }
                 FilterChips("Priority", listOf("All", "Urgent", "Normal"), d.priority, { d = d.copy(priority = it) })
-                if (showStep) FilterChips("Current step", listOf("All", "Printing", "Cutting", "Coating", "Lamination", "Foil", "Spot UV", "Binding", "Packing", "Delivery"), d.step, { d = d.copy(step = it) })
+                if (showStep) FilterChips("Current step", listOf("All", "Printing", "Cutting", "Coating", "Lamination", "Foil", "Spot UV", "Binding", "Delivery"), d.step, { d = d.copy(step = it) })
                 FilterChips("Sort by", listOf("Default", "Newest", "Oldest", "Urgent first", "Client A–Z"), d.sort, { d = d.copy(sort = it) })
             }
         },
@@ -1377,4 +1424,25 @@ fun Modifier.bleed(h: Dp) = layout { m, c ->
             }
         }
     }
+}
+
+@Composable fun DeliverDialog(j: M, who: String, onClose: () -> Unit) {
+    val remaining = j.n("qty") - j.n("delivered")
+    var v by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }; var err by remember { mutableStateOf("") }
+    val n = v.toLongOrNull() ?: 0L
+    AlertDialog(onDismissRequest = { if (!busy) onClose() }, title = { Text("Delivery — #${j.s("id")} ${j.s("jobName")}") },
+        text = {
+            Column {
+                Text("Delivered so far: ${j.n("delivered")} of ${j.n("qty")}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Remaining: $remaining", fontWeight = FontWeight.Bold)
+                OutlinedTextField(v, { v = it.filter { c -> c.isDigit() }.take(9); err = "" }, Modifier.fillMaxWidth().padding(top = 12.dp), singleLine = true,
+                    label = { Text("Catalogues delivered now") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    isError = v.isNotEmpty() && (n <= 0L || n > remaining),
+                    supportingText = { if (v.isNotEmpty() && n <= 0L) Text("Must be at least 1") else if (n > remaining) Text("Only $remaining left to deliver") },
+                    trailingIcon = { TextButton({ v = remaining.toString(); err = "" }) { Text("MAX", fontWeight = FontWeight.Bold) } })
+                if (err.isNotEmpty()) Text(err, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = { Button({ busy = true; deliver(j.s("id"), n, who) { e -> busy = false; if (e == null) onClose() else err = e } }, enabled = !busy && n in 1L..remaining, colors = blueBtn()) { Text("CONFIRM DELIVERY", color = Color.White, fontWeight = FontWeight.Bold) } },
+        dismissButton = { TextButton({ onClose() }, enabled = !busy) { Text("Cancel") } })
 }

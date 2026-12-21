@@ -97,16 +97,24 @@ class JobWatchService : Service() {
         if ("Movement" in roles) {
             val mvKey = "mv_$who"
             val since = store.getLong(mvKey, 0L).let { v -> if (v > 0L) v else now().also { store.edit().putLong(mvKey, it).apply() } }
-            val steps = jobs.filter { !it.b("cancelled") }.flatMap { j -> stepsOf(j).withIndex().filter { it.value.n("done") >= since }.map { Triple(j, it.index, it.value) } }
+            val steps = jobs.filter { !it.b("cancelled") }.flatMap { j -> stepsOf(j).withIndex().filter { it.value.n("done") >= since && it.value.s("proc") != "Delivery" }.map { Triple(j, it.index, it.value) } }
                 .filter { "M:${it.first.s("id")}:${it.second}" !in done }.sortedBy { it.third.n("done") }
             if (steps.size > 3) notifyUser(this, 2, "Steps completed", "${steps.size} steps were completed. Open the app to see each job's status.")
             else steps.forEach { (j, i, st) ->
                 val next = stepsOf(j).getOrNull(i + 1)?.s("proc")
                 notifyUser(this, ("M" + j.s("id") + i).hashCode(), (if (urgent(j)) "URGENT • " else "") + "${st.s("proc")} Completed — #${j.s("id")} ${j.s("jobName")}",
-                    "Client: ${j.s("client")}\nDesign ${j.s("design")} | Qty ${j.n("qty")}${photosTxt(j)}" + optsOf(j).let { if (it.isNotEmpty()) "\n$it" else "" } +
+                    "Client: ${j.s("client")}\n${designTxt(j)}Qty ${j.n("qty")}${photosTxt(j)}" + optsOf(j).let { if (it.isNotEmpty()) "\n$it" else "" } +
                         "\nCompleted by ${st.s("by")} • ${ts(st.n("done"))}\n" + (if (next != null) "Next: $next" else "Job delivered"))
             }
             steps.forEach { done.add("M:${it.first.s("id")}:${it.second}") }
+            val dl = jobs.filter { !it.b("cancelled") }.flatMap { j -> deliveriesOf(j).withIndex().filter { it.value.n("done") >= since }.map { Triple(j, it.index, it.value) } }
+                .filter { "D:${it.first.s("id")}:${it.second}" !in done }.sortedBy { it.third.n("done") }
+            if (dl.size > 3) notifyUser(this, 3, "Deliveries made", "${dl.size} deliveries were made. Open the app for details.")
+            else dl.forEach { (j, _, e) ->
+                notifyUser(this, ("D" + j.s("id") + e.n("done")).hashCode(), "Delivery: ${e.n("qty")} delivered — #${j.s("id")} ${j.s("jobName")}",
+                    "Client: ${j.s("client")}\nDelivered ${j.n("delivered")} of ${j.n("qty")} • Remaining ${j.n("qty") - j.n("delivered")}\nDelivered by ${e.s("by")} • ${ts(e.n("done"))}")
+            }
+            dl.forEach { done.add("D:${it.first.s("id")}:${it.second}") }
         }
         store.edit().putStringSet(k, done).apply()
         repost()   // job alerts must not push it out of the tray
